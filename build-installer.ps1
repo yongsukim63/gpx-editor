@@ -16,7 +16,7 @@ Copy-Item "target\$jar" "$work\input"
 
 # 실행 파일과 폴더 이름은 한글을 못 읽는 Windows에서도 열리도록 영문으로 한다.
 # jdk.crypto.ec는 https 접속, jdk.charsets는 EUC-KR로 적힌 GPX, jdk.localedata는 한국어 표시에 필요하다.
-& jpackage --type app-image --name GPXEditor --app-version $version --vendor yongsukim63 --description "GPX Editor" `
+& jpackage --type app-image --name GPXEditor --app-version $version --vendor yongsukim63 --description "GPX편집기" `
     --icon src\main\package\gpx-editor.ico --input "$work\input" --main-jar $jar --main-class com.example.gpxeditor.App `
     --java-options -Xmx1024m --dest $work `
     --add-modules "java.base,java.desktop,java.logging,java.management,java.net.http,jdk.crypto.ec,jdk.charsets,jdk.localedata" `
