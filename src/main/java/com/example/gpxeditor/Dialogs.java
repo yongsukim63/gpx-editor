@@ -15,6 +15,8 @@ import java.awt.Insets;
 import java.awt.RenderingHints;
 import java.util.ArrayList;
 import java.util.List;
+import javax.swing.BoxLayout;
+import javax.swing.ButtonGroup;
 import javax.swing.DefaultListCellRenderer;
 import javax.swing.Icon;
 import javax.swing.JButton;
@@ -25,6 +27,7 @@ import javax.swing.JLabel;
 import javax.swing.JList;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
+import javax.swing.JRadioButton;
 import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
 import javax.swing.JTextField;
@@ -141,6 +144,23 @@ final class Dialogs {
         });
         if (!ask(parent, form, title)) return null;
         return new Waypoint(name.getText().strip(), desc.getText().strip(), (String) sym.getSelectedItem(), w.point());
+    }
+
+    /** 고도가 없는 점만 채우면 true, 모두 바꾸면 false, 그만두면 null. */
+    static Boolean elevation(Component parent, int points, int missing) {
+        JRadioButton fill = new JRadioButton(String.format("고도가 없는 점만 채우기 (%,d개)", missing), missing > 0);
+        JRadioButton replace = new JRadioButton(String.format("모두 지형 고도로 바꾸기 (%,d개)", points), missing == 0);
+        fill.setEnabled(missing > 0);
+        ButtonGroup group = new ButtonGroup();
+        JPanel form = new JPanel();
+        form.setLayout(new BoxLayout(form, BoxLayout.Y_AXIS));
+        for (JRadioButton b : new JRadioButton[] {fill, replace}) {
+            group.add(b);
+            form.add(b);
+        }
+        form.add(new JLabel("<html><br>점이 있는 지역의 지형 자료를 인터넷에서 받습니다.<br>자료 간격이 30m쯤이라 뾰족한 봉우리는 실제보다 낮게 나옵니다.<br>자료: "
+                + Terrain.CREDIT + "</html>"));
+        return ask(parent, form, "고도 입히기") ? fill.isSelected() : null;
     }
 
     private static boolean ask(Component parent, JPanel form, String title) {

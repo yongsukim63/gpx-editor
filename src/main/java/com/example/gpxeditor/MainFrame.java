@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.function.BooleanSupplier;
 import javax.swing.AbstractAction;
 import javax.swing.Action;
@@ -36,8 +37,10 @@ import javax.swing.BorderFactory;
 import javax.swing.ButtonGroup;
 import javax.swing.DefaultListCellRenderer;
 import javax.swing.DefaultListModel;
+import javax.swing.JButton;
 import javax.swing.JComponent;
 import javax.swing.JCheckBoxMenuItem;
+import javax.swing.JDialog;
 import javax.swing.JFileChooser;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
@@ -48,6 +51,7 @@ import javax.swing.JMenuItem;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JPopupMenu;
+import javax.swing.JProgressBar;
 import javax.swing.JRadioButtonMenuItem;
 import javax.swing.JScrollPane;
 import javax.swing.JSplitPane;
@@ -82,6 +86,7 @@ final class MainFrame extends JFrame {
     /** 열어 둔 지도 파일 가까이에서 찾은 테마. */
     private final Map<Path, ThemeFile> nearThemes = new java.util.TreeMap<>();
     private final Settings settings;
+    private final Terrain.Source terrain;
     private final JPopupMenu listMenu = new JPopupMenu();
     private Gpx listed;
     private boolean updating;
@@ -94,6 +99,7 @@ final class MainFrame extends JFrame {
         setIconImages(AppIcon.images());
         map = new MapView(editor, cache);
         settings = new Settings(cache.resolveSibling("settings.properties"));
+        terrain = Terrain.online(cache.resolveSibling("elevation"));
         list.setSelectionMode(ListSelectionModel.MULTIPLE_INTERVAL_SELECTION);
         list.setCellRenderer(new ItemRenderer());
         // 목록에 딸린 복사/붙이기 단축키가 메뉴의 단축키를 가로채지 않게 한다.
@@ -227,6 +233,8 @@ final class MainFrame extends JFrame {
         edit.add(style);
         edit.add(action("방향 뒤집기", null, hasLine, () -> replaceLine(Edits.reverse(editor.active()))));
         edit.add(action("점 줄이기...", null, hasLine, this::simplify));
+        Action elevate = action("고도 입히기...", null, () -> editor.active() != null || editor.hasSelection(), this::elevate);
+        edit.add(elevate);
         edit.add(action("목록의 다음 선과 잇기", null, () -> editor.active() != null && editor.line() + 1 < editor.gpx().lines().size(),
                 () -> editor.apply(Edits.joinNext(editor.gpx(), editor.line()), editor.line(), -1, -1)));
         BooleanSupplier hasItem = () -> editor.active() != null || editor.hasSelection();
@@ -263,7 +271,7 @@ final class MainFrame extends JFrame {
         view.add(all);
         view.add(zoomIn);
         view.add(zoomOut);
-        for (Action a : List.of(rename, style, hide, remove)) listMenu.add(a);
+        for (Action a : List.of(rename, style, elevate, hide, remove)) listMenu.add(a);
 
         JMenuBar bar = new JMenuBar();
         bar.add(fileMenu);
@@ -866,6 +874,69 @@ final class MainFrame extends JFrame {
     // ---- 파일 ----
 
     /** 저장하지 않은 내용이 있으면 묻는다. 계속해도 되면 true. */
+    /** 고른 점과 지점에, 고른 점이 없으면 고른 선 전체에 지형 고도를 넣는다. */
+    private void elevate() {
+        Gpx gpx = editor.gpx();
+        Picks picks = editor.hasSelection() ? editor.picked()
+                : editor.active() == null || editor.active().size() == 0 ? Picks.NONE : Picks.range(editor.line(), 0, editor.active().size() - 1);
+        List<Point> all = Edits.points(gpx, picks);
+        if (all.isEmpty()) return;
+        List<Point> missing = all.stream().filter(p -> p.ele() == null).toList();
+        Boolean onlyMissing = Dialogs.elevation(this, all.size(), missing.size());
+        if (onlyMissing == null) return;
+        List<Point> points = onlyMissing ? missing : all;
+        int zoom = Terrain.zoom(points);
+
+        JProgressBar bar = new JProgressBar();
+        JButton cancel = new JButton("취소");
+        JPanel form = new JPanel(new BorderLayout(0, 10));
+        form.setBorder(BorderFactory.createEmptyBorder(16, 20, 14, 20));
+        form.add(new JLabel("지형 자료를 받고 있습니다."), BorderLayout.NORTH);
+        form.add(bar);
+        JPanel south = new JPanel();
+        south.add(cancel);
+        form.add(south, BorderLayout.SOUTH);
+        // 받는 동안 선이 바뀌지 않도록 다른 일을 막아 둔다.
+        JDialog dialog = new JDialog(this, "고도 입히기", true);
+        dialog.setDefaultCloseOperation(DO_NOTHING_ON_CLOSE);
+        dialog.add(form);
+        dialog.pack();
+        dialog.setSize(Math.max(340, dialog.getWidth()), dialog.getHeight());
+        dialog.setLocationRelativeTo(this);
+        SwingWorker<List<Double>, Void> worker = new SwingWorker<>() {
+            @Override
+            protected List<Double> doInBackground() throws Exception {
+                return Terrain.elevations(points, zoom, terrain, this::setProgress);
+            }
+
+            @Override
+            protected void done() {
+                dialog.dispose();
+            }
+        };
+        worker.addPropertyChangeListener(e -> bar.setValue(worker.getProgress()));
+        cancel.addActionListener(e -> worker.cancel(true));
+        dialog.addWindowListener(new WindowAdapter() {
+            @Override
+            public void windowClosing(WindowEvent e) {
+                worker.cancel(true);
+            }
+        });
+        worker.execute();
+        dialog.setVisible(true);
+        if (worker.isCancelled()) return;
+        try {
+            editor.applyKeeping(Edits.elevate(gpx, picks, worker.get(), onlyMissing));
+            status.setText(String.format("점 %,d개에 지형 고도를 넣었습니다.", points.size())
+                    + (zoom < Terrain.ZOOM ? " 지역이 넓어 덜 자세한 자료를 썼습니다." : "") + " Ctrl+Z로 되돌립니다.");
+        } catch (ExecutionException e) {
+            JOptionPane.showMessageDialog(this, "고도를 넣지 못했습니다. 인터넷 연결을 확인하고 다시 해 보세요.\n\n"
+                    + (e.getCause().getMessage() == null ? e.getCause().toString() : e.getCause().getMessage()), TITLE, JOptionPane.WARNING_MESSAGE);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     private boolean confirmDiscard() {
         if (!editor.isDirty()) return true;
         String[] options = {"저장", "저장 안 함", "취소"};

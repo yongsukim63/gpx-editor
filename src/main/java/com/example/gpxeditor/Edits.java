@@ -10,6 +10,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.Collections;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.IntPredicate;
@@ -179,7 +180,23 @@ final class Edits {
         return new Gpx(lines, picks.waypoints().stream().map(gpx.waypoints()::get).toList(), null);
     }
 
-    /** 고른 점과 지점을 모두 옮긴다. */
+    /** 고른 점들과, 그 뒤에 고른 지점들. */
+    static List<Point> points(Gpx gpx, Picks picks) {
+        List<Point> result = new ArrayList<>();
+        transform(gpx, picks, p -> {
+            result.add(p);
+            return p;
+        });
+        return result;
+    }
+
+    /** 고른 점과 지점에 {@link #points} 차례대로 고도를 넣는다. onlyMissing이면 이미 있는 고도는 그대로 둔다. */
+    static Gpx elevate(Gpx gpx, Picks picks, List<Double> elevations, boolean onlyMissing) {
+        Iterator<Double> next = elevations.iterator();
+        return transform(gpx, picks, p -> onlyMissing && p.ele() != null ? p : p.withEle(next.next()));
+    }
+
+    /** 고른 점과 지점을 모두 바꾼다. */
     static Gpx transform(Gpx gpx, Picks picks, UnaryOperator<Point> move) {
         List<Line> lines = new ArrayList<>(gpx.lines());
         picks.points().forEach((index, wanted) -> {

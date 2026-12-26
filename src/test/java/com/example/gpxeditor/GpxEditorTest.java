@@ -553,4 +553,52 @@ class GpxEditorTest {
         Gpx noTime = new Gpx(List.of(line("c", 37), b), List.of(), null);
         assertEquals(b.points().get(0).time(), Edits.joinNext(noTime, 0).lines().get(0).points().get(1).time());
     }
+
+    /** 동쪽으로 갈수록, 타일이 바뀌어도 고르게 높아지는 땅. 한 칸에 0.5m씩 오른다. */
+    private static byte[] slope(Terrain.Tile t) throws IOException {
+        var image = new java.awt.image.BufferedImage(256, 256, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        for (int x = 0; x < 256; x++) {
+            int value = (int) Math.round(((t.x() - 6980) * 256 + x) * 0.5 * 256) + (32768 << 8);
+            for (int y = 0; y < 256; y++) image.setRGB(x, y, value);
+        }
+        var out = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(image, "png", out);
+        return out.toByteArray();
+    }
+
+    @Test
+    void terrainIsSmoothAcrossTiles() throws Exception {
+        List<Point> points = new java.util.ArrayList<>();
+        double edge = 6984 * 360.0 / 8192 - 180; // 두 타일의 경계
+        for (int i = -5; i <= 5; i++) points.add(new Point(37.5, edge + i * 360.0 / 8192 / 256, null, null, null));
+        assertEquals(2, Terrain.tiles(points, 13).stream().map(Terrain.Tile::x).distinct().count());
+        List<Integer> progress = new java.util.ArrayList<>();
+        List<Double> heights = Terrain.elevations(points, 13, GpxEditorTest::slope, progress::add);
+        for (int i = 0; i < points.size(); i++) assertEquals((4 * 256 + i - 5 - 0.5) * 0.5, heights.get(i), 0.06);
+        assertEquals(100, progress.get(progress.size() - 1));
+        assertThrows(IOException.class, () -> Terrain.elevations(points, 13, t -> { throw new IOException("끊김"); }, p -> { }));
+        assertThrows(IOException.class, () -> Terrain.elevations(points, 13, t -> new byte[] {1, 2}, p -> { }));
+        List<Point> wide = new java.util.ArrayList<>();
+        for (int i = 0; i < 1000; i++) wide.add(new Point(i * 0.08 - 40, i * 0.35 - 175, null, null, null));
+        int zoom = Terrain.zoom(wide);
+        assertTrue(zoom < 13 && Terrain.tiles(wide, zoom).size() <= 300);
+        assertEquals(13, Terrain.zoom(points));
+    }
+
+    @Test
+    void elevationFillsOrReplaces() throws IOException {
+        Gpx gpx = sample();
+        Picks all = Picks.range(0, 0, 4).plus(Picks.waypoint(0));
+        assertEquals(6, Edits.points(gpx, all).size());
+        Gpx filled = Edits.elevate(gpx, all, List.of(1.5, 2.5), true);
+        assertEquals(List.of(10.5, 20.0, 30.0, 1.5, 2.5), filled.lines().get(0).points().stream().map(Point::ele).toList());
+        assertEquals(100.0, filled.waypoints().get(0).point().ele());
+        Gpx replaced = Edits.elevate(gpx, all, List.of(1.0, 2.0, 3.0, 4.0, 5.0, 6.0), false);
+        assertEquals(6.0, replaced.waypoints().get(0).point().ele());
+        String out = xml(replaced);
+        assertTrue(out.contains("<ele>1.0</ele>") && !out.contains("10.50") && out.contains("<t:hr>101</t:hr>") && out.contains("2026-01-01T00:03:00Z"));
+        Gpx part = Edits.elevate(gpx, Picks.range(0, 1, 2), List.of(7.0, 8.0), false);
+        assertEquals(java.util.Arrays.asList(10.5, 7.0, 8.0, null, null), part.lines().get(0).points().stream().map(Point::ele).toList());
+        assertSame(gpx.lines().get(0).segments().get(0).xml(), part.lines().get(0).segments().get(0).xml());
+    }
 }

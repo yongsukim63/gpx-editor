@@ -27,6 +27,10 @@ record Gpx(List<Line> lines, List<Waypoint> waypoints, Element xml) {
             return new Point(lat, lon, ele, newTime, xml);
         }
 
+        Point withEle(Double newEle) {
+            return new Point(lat, lon, newEle, time, xml);
+        }
+
         double metersTo(Point p) {
             double dLat = Math.toRadians(p.lat - lat), dLon = Math.toRadians(p.lon - lon);
             double a = Math.pow(Math.sin(dLat / 2), 2)
