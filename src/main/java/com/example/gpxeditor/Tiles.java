@@ -37,11 +37,9 @@ final class Tiles {
     private final Path folder;
     private final Runnable loaded;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
-    private final ExecutorService workers = Executors.newFixedThreadPool(4, r -> {
-        Thread t = new Thread(r, "map-tile");
-        t.setDaemon(true);
-        return t;
-    });
+    private final ExecutorService workers = pool(4, "map-tile");
+    /** 지도 파일은 넓은 곳을 그릴 때 타일 한 장에 수백 MB를 쓰기도 하므로 한 장씩만 그린다. */
+    private final ExecutorService painter = pool(1, "map-paint");
     private final Map<Key, BufferedImage> cache = new LinkedHashMap<>(16, 0.75f, true) {
         @Override
         protected boolean removeEldestEntry(Map.Entry<Key, BufferedImage> eldest) {
@@ -58,6 +56,14 @@ final class Tiles {
         this.folder = folder;
         this.loaded = loaded;
         workers.execute(this::deleteOldFiles);
+    }
+
+    private static ExecutorService pool(int threads, String name) {
+        return Executors.newFixedThreadPool(threads, r -> {
+            Thread t = new Thread(r, name);
+            t.setDaemon(true);
+            return t;
+        });
     }
 
     /** 받아 둔 타일. 없으면 null. */
@@ -82,7 +88,7 @@ final class Tiles {
             Instant failure = failed.get(key);
             if (failure != null && failure.plus(RETRY).isAfter(Instant.now())) continue;
             loading.add(key);
-            workers.execute(() -> load(key));
+            (key.source() instanceof MapsforgeMap ? painter : workers).execute(() -> load(key));
         }
     }
 
@@ -93,8 +99,8 @@ final class Tiles {
             try {
                 image = key.source() instanceof MapsforgeMap map ? map.render(key.z(), key.x(), key.y())
                         : ImageIO.read(new ByteArrayInputStream(bytes(key, (MapSource) key.source())));
-            } catch (IOException e) {
-                // 아래에서 실패로 적는다.
+            } catch (IOException | RuntimeException | OutOfMemoryError e) {
+                // 아래에서 실패로 적는다. 메모리가 모자라도 이 타일만 건너뛴다.
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }

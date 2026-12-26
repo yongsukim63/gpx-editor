@@ -16,6 +16,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipException;
 import java.util.zip.ZipFile;
@@ -32,6 +34,13 @@ import org.mapsforge.map.rendertheme.rule.RenderThemeFuture;
 
 /** Mapsforge 지도를 그리는 테마. 앱에 든 기본 테마이거나, 가져온 .xml 또는 .zip 파일이다. */
 final class MapTheme {
+    /** 테마 그림의 글꼴을 못 찾는다는 경고가 수천 줄씩 나와 심각한 것만 남긴다. 참조를 놓으면 설정이 사라진다. */
+    private static final Logger SVG = Logger.getLogger("com.kitfox.svg");
+
+    static {
+        SVG.setLevel(Level.SEVERE);
+    }
+
     /** 테마가 내놓은 선택지. on은 지금 켜져 있는지. */
     record Choice(String id, String title, boolean on) {}
 
