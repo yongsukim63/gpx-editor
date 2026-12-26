@@ -102,3 +102,7 @@ java -jar target/gpx-editor-0.1.0.jar
 - **길 따라 그리기**를 쓰면 이을 두 곳의 좌표가 BRouter 서버(기본 `brouter.de`)로 전해집니다. 선 전체나 파일은 보내지 않습니다.
 - 연 지도와 테마 파일의 위치, 설정은 사용자 폴더의 `.gpx-editor/settings.properties`에 적어 둡니다.
 - 지도 파일을 그리는 데 [Mapsforge](https://github.com/mapsforge/mapsforge)(LGPL v3)를 쓰며, 실행 파일 안에 함께 들어 있습니다.
+
+## 라이선스
+
+이 저장소의 코드는 [MIT 라이선스](LICENSE)입니다. 빌드한 실행 파일에는 Mapsforge(LGPL v3)를 비롯한 다른 라이브러리가 함께 들어가며, 그 부분은 각 라이브러리의 라이선스를 따릅니다. 지도 그림과 데이터의 권리는 화면에 표시되는 각 제공처에 있습니다.
