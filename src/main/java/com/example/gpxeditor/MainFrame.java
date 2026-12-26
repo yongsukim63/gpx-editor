@@ -164,6 +164,7 @@ final class MainFrame extends JFrame {
         for (Action a : List.of(cut, copy, paste, pasteEnd)) edit.add(a);
         edit.addSeparator();
         edit.add(delete);
+        edit.add(action("고른 점 삭제하고 앞뒤 잇기", "shift DELETE", () -> editor.hasPoints() && editor.isMiddle(), editor::deleteAndConnect));
         edit.add(action("고른 범위만 남기기", null, () -> editor.hasPoints() && editor.to() > editor.from(), editor::cropToSelection));
         edit.addSeparator();
         edit.add(action("새 선 그리기", null, always, () -> {

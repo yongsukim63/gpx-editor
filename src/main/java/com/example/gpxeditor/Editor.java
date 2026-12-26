@@ -111,8 +111,19 @@ final class Editor {
         changed();
     }
 
-    /** 고른 점을 지운다. 점이 남지 않으면 선도 없앤다. */
+    /** 고른 점을 지운다. 중간을 지우면 앞뒤를 두 선으로 나누고, 점이 남지 않으면 선도 없앤다. */
     void deletePoints() {
+        if (hasPoints() && isMiddle()) apply(Edits.split(gpx(), line(), from() - 1, to() + 1), line(), -1, -1);
+        else deleteAndConnect();
+    }
+
+    /** 고른 점의 앞과 뒤에 모두 점이 남는지. */
+    boolean isMiddle() {
+        return from() > 0 && to() < active().size() - 1;
+    }
+
+    /** 고른 점을 지우고 앞뒤를 그대로 이어 둔다. 튄 점을 없앨 때 쓴다. */
+    void deleteAndConnect() {
         if (hasPoints()) keepPoints(i -> i < from() || i > to());
     }
 

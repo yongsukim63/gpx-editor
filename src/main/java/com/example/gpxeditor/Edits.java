@@ -132,10 +132,15 @@ final class Edits {
 
     /** index번 점에서 두 개로 나눈다. 그 점은 양쪽에 모두 들어가 선이 끊겨 보이지 않는다. */
     static Gpx split(Gpx gpx, int lineIndex, int index) {
+        return split(gpx, lineIndex, index, index);
+    }
+
+    /** 앞 선은 last번 점까지, 뒤 선은 first번 점부터로 나눈다. 그 사이의 점은 없어진다. */
+    static Gpx split(Gpx gpx, int lineIndex, int last, int first) {
         Line line = gpx.lines().get(lineIndex);
         List<Line> lines = new ArrayList<>(gpx.lines());
-        lines.set(lineIndex, keep(line, i -> i <= index));
-        lines.add(lineIndex + 1, rename(keep(line, i -> i >= index), line.name() + " (2)"));
+        lines.set(lineIndex, keep(line, i -> i <= last));
+        lines.add(lineIndex + 1, rename(keep(line, i -> i >= first), line.name() + " (2)"));
         return new Gpx(lines, gpx.waypoints(), gpx.xml());
     }
 

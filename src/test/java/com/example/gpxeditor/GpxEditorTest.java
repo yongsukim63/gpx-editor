@@ -197,18 +197,39 @@ class GpxEditorTest {
     }
 
     @Test
+    void deletingMiddleSplitsLine() throws IOException {
+        Editor editor = new Editor();
+        editor.open(sample());
+        editor.select(0, 1, 1);
+        editor.deletePoints();
+        assertEquals(List.of(1, 3), editor.gpx().lines().stream().map(Line::size).toList());
+        assertEquals("트랙 (2)", editor.gpx().lines().get(1).name());
+        editor.undo();
+        editor.select(0, 1, 1);
+        editor.deleteAndConnect();
+        assertEquals(List.of(4), editor.gpx().lines().stream().map(Line::size).toList());
+        editor.undo();
+        for (int end : new int[] {0, 4}) {
+            editor.select(0, end, end);
+            editor.deletePoints();
+            assertEquals(List.of(4), editor.gpx().lines().stream().map(Line::size).toList(), "끝을 지우면 나누지 않는다");
+            editor.undo();
+        }
+    }
+
+    @Test
     void undoRedoAndDrag() throws IOException {
         Editor editor = new Editor();
         editor.open(sample());
         editor.select(0, 3, 1);
         editor.deletePoints();
-        assertEquals(2, editor.active().size());
+        assertEquals(1, editor.active().size());
         assertTrue(editor.isDirty());
         editor.undo();
         assertEquals(5, editor.active().size());
         assertFalse(editor.isDirty());
         editor.redo();
-        assertEquals(2, editor.active().size());
+        assertEquals(1, editor.active().size());
         editor.undo();
         for (int i = 1; i <= 3; i++) editor.drag(Edits.setLine(editor.gpx(), 0, Edits.move(editor.active(), 0, i, i)));
         editor.endDrag();

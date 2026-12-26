@@ -425,6 +425,7 @@ final class MapView extends JComponent {
             }
             if (editor.clip() != null) item(menu, "이 점 뒤에 붙이기", () -> editor.pasteInto(hit[1]));
             item(menu, count == 1 ? "점 삭제" : "고른 점 " + count + "개 삭제", editor::deletePoints);
+            if (editor.isMiddle()) item(menu, "삭제하고 앞뒤 잇기", editor::deleteAndConnect);
             if (count > 1) item(menu, "고른 범위만 남기기", editor::cropToSelection);
         }
         menu.show(this, mx, my);
