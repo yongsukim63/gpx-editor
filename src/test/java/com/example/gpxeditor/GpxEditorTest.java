@@ -198,7 +198,8 @@ class GpxEditorTest {
     void noDurationWhenTimeGoesBack() throws IOException {
         Line line = sample().lines().get(0);
         assertEquals(3, line.duration().toMinutes());
-        assertNull(Edits.paste(line, -1, line).duration());
+        Line back = new Line("", false, List.of(line.segments().get(0), line.segments().get(0)), null);
+        assertNull(back.duration());
     }
 
     @Test
@@ -503,5 +504,53 @@ class GpxEditorTest {
         List<Point> route = line("a", 37, 37.1).points();
         assertSame(route, BRouter.checked(route, new Point(37.001, 127, null, null, null), new Point(37.1, 127, null, null, null)));
         assertThrows(IOException.class, () -> BRouter.checked(route, new Point(37.01, 127, null, null, null), new Point(37.1, 127, null, null, null)));
+    }
+
+    /** 1분에 0.001도(약 111m)씩 가는 선. */
+    private static Line walk(String start, double... lats) {
+        Instant first = Instant.parse(start);
+        List<Point> points = new java.util.ArrayList<>();
+        for (double lat : lats) points.add(new Point(lat, 127, null, first.plusSeconds(60L * points.size()), null));
+        return new Line("a", false, List.of(new Segment(points, null)), null);
+    }
+
+    private static List<String> clock(Line line) {
+        return line.points().stream().map(p -> p.time().toString().substring(11, 19)).toList();
+    }
+
+    @Test
+    void joinedTrackStartsWhenFrontOneEnds() {
+        Line a = walk("2026-01-01T09:00:00Z", 37.000, 37.001), b = walk("2026-01-01T07:00:00Z", 37.005, 37.004, 37.003);
+        Gpx gpx = new Gpx(List.of(a, b), List.of(), null);
+        // b를 뒤집어 뒤에 잇기
+        Line line = Edits.connect(gpx, 0, false, 1, false).lines().get(0);
+        assertEquals(List.of(37.0, 37.001, 37.003, 37.004, 37.005), lats(line));
+        assertEquals(List.of("09:00:00", "09:01:00", "09:01:00", "09:02:00", "09:03:00"), clock(line));
+        assertEquals(3, line.duration().toMinutes());
+        // b를 뒤집어 앞에 잇기: 앞이 된 b가 기준이다.
+        line = Edits.connect(gpx, 0, true, 1, true).lines().get(0);
+        assertEquals(List.of(37.003, 37.004, 37.005, 37.0, 37.001), lats(line));
+        assertEquals(List.of("07:00:00", "07:01:00", "07:02:00", "07:02:00", "07:03:00"), clock(line));
+        // 뒤집지 않고 잇기
+        assertEquals(List.of("09:00:00", "09:01:00", "09:01:00", "09:02:00", "09:03:00"), clock(Edits.connect(gpx, 0, false, 1, true).lines().get(0)));
+        assertEquals(List.of("09:00:00", "09:01:00", "09:01:00", "09:02:00", "09:03:00"), clock(Edits.joinNext(gpx, 0).lines().get(0)));
+        assertEquals(List.of("09:00:00", "09:01:00", "09:01:00", "09:02:00", "09:03:00"), clock(Edits.paste(a, -1, b)));
+        // 중간에 넣으면 뒤쪽도 밀린다.
+        assertEquals(List.of("09:00:00", "09:00:00", "09:01:00", "09:02:00", "09:02:00"), clock(Edits.paste(a, 0, b)));
+    }
+
+    @Test
+    void backwardTimeIsTurnedWhenJoining() {
+        Line b = walk("2026-01-01T07:00:00Z", 37.0, 37.001, 37.002);
+        List<Point> points = b.points();
+        java.util.Collections.reverse(points);
+        Line backward = new Line("b", false, List.of(new Segment(points, null)), null);
+        assertEquals(List.of("07:02:00", "07:01:00", "07:00:00"), clock(backward));
+        Gpx gpx = new Gpx(List.of(backward, walk("2026-01-01T05:00:00Z", 38, 38.001)), List.of(), null);
+        Line line = Edits.joinNext(gpx, 0).lines().get(0);
+        assertEquals(List.of("07:00:00", "07:01:00", "07:02:00", "07:02:00", "07:03:00"), clock(line));
+        assertEquals(List.of(37.002, 37.001, 37.0, 38.0, 38.001), lats(line), "점의 차례는 그대로다");
+        Gpx noTime = new Gpx(List.of(line("c", 37), b), List.of(), null);
+        assertEquals(b.points().get(0).time(), Edits.joinNext(noTime, 0).lines().get(0).points().get(1).time());
     }
 }

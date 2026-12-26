@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import java.util.function.IntPredicate;
 import java.util.function.UnaryOperator;
 
@@ -198,13 +199,14 @@ final class Edits {
 
     /**
      * a번 선의 한쪽 끝과 b번 선의 한쪽 끝을 선으로 잇는다. a의 이름과 방향을 따르고, 방향이 맞지 않으면 b를 뒤집는다.
-     * {@link #joinNext}와 달리 사이가 비지 않고 한 구간이 된다.
+     * {@link #joinNext}와 달리 사이가 비지 않고 한 구간이 된다. 시각은 {@link #inSequence}로 맞춘다.
      */
     static Gpx connect(Gpx gpx, int a, boolean aStart, int b, boolean bStart) {
         Line base = gpx.lines().get(a), other = gpx.lines().get(b);
         if (aStart == bStart) other = reverse(other);
-        List<Segment> left = new ArrayList<>(keep(aStart ? other : base, i -> true).segments());
-        List<Segment> right = new ArrayList<>(keep(aStart ? base : other, i -> true).segments());
+        List<Line> parts = inSequence(aStart ? List.of(other, base) : List.of(base, other));
+        List<Segment> left = new ArrayList<>(keep(parts.get(0), i -> true).segments());
+        List<Segment> right = new ArrayList<>(keep(parts.get(1), i -> true).segments());
         Segment end = left.remove(left.size() - 1), start = right.remove(0);
         List<Point> points = new ArrayList<>(end.points());
         Point last = points.get(points.size() - 1), first = start.points().get(0);
@@ -218,18 +220,60 @@ final class Edits {
         return removeLine(setLine(gpx, a, joined), b);
     }
 
-    /** after번 점 뒤에 clip을 넣는다(-1이면 맨 뒤). {@link #joinNext}처럼 트랙은 구간을 나눠 두고, 경로는 한 줄로 잇는다. */
+    /**
+     * 차례로 이어 붙일 선들의 시각을 맞춘다. 거꾸로 흐르는 선은 앞으로 흐르게 뒤집고, 뒤에 오는 선은 앞 선의 끝 시각에서
+     * 시작하도록 통째로 옮긴다. 점 사이의 간격은 그대로다. 시각이 없는 선은 건너뛴다.
+     */
+    static List<Line> inSequence(List<Line> lines) {
+        List<Line> result = new ArrayList<>();
+        Instant end = null;
+        for (Line line : lines) {
+            Instant[] t = ends(line);
+            if (t != null && t[1].isBefore(t[0])) {
+                Instant first = t[0], last = t[1];
+                line = mapTimes(line, time -> last.plus(Duration.between(time, first)));
+                t = ends(line);
+            }
+            if (t != null && end != null && !t[0].equals(end)) {
+                Duration shift = Duration.between(t[0], end);
+                line = mapTimes(line, time -> time.plus(shift));
+                t = ends(line);
+            }
+            if (t != null) end = t[1];
+            result.add(line);
+        }
+        return result;
+    }
+
+    /** {첫 시각, 마지막 시각}. 시각이 없으면 null. */
+    private static Instant[] ends(Line line) {
+        List<Instant> all = line.points().stream().map(Point::time).filter(Objects::nonNull).toList();
+        return all.isEmpty() ? null : new Instant[] {all.get(0), all.get(all.size() - 1)};
+    }
+
+    private static Line mapTimes(Line line, UnaryOperator<Instant> change) {
+        List<Segment> result = new ArrayList<>();
+        for (Segment s : line.segments()) {
+            result.add(new Segment(s.points().stream().map(p -> p.time() == null ? p : p.withTime(change.apply(p.time()))).toList(), s.xml()));
+        }
+        return with(line, result);
+    }
+
+    /**
+     * after번 점 뒤에 clip을 넣는다(-1이면 맨 뒤). {@link #joinNext}처럼 트랙은 구간을 나눠 두고, 경로는 한 줄로 잇는다.
+     * 중간에 넣으면 그 뒤의 시각도 clip이 끝난 때부터 이어진다.
+     */
     static Line paste(Line line, int after, Line clip) {
         int at = after < 0 ? line.size() : after + 1;
-        if (line.route()) {
-            List<Point> points = line.points();
-            points.addAll(at, clip.points());
-            return with(line, List.of(new Segment(points, null)));
-        }
-        List<Segment> result = new ArrayList<>(keep(line, i -> i < at).segments());
-        result.addAll(clip.segments());
-        result.addAll(keep(line, i -> i >= at).segments());
-        return with(line, result);
+        return joined(line, inSequence(List.of(keep(line, i -> i < at), clip, keep(line, i -> i >= at))));
+    }
+
+    /** 이름과 종류는 base를 따라 parts를 차례로 담는다. 트랙은 구간을 나눠 두고, 구간이 없는 경로는 한 줄로 잇는다. */
+    private static Line joined(Line base, List<Line> parts) {
+        List<Segment> segments = new ArrayList<>();
+        for (Line p : parts) segments.addAll(p.segments());
+        if (base.route()) segments = List.of(new Segment(with(base, segments).points(), null));
+        return with(base, segments);
     }
 
     /** index번 점에서 두 개로 나눈다. 그 점은 양쪽에 모두 들어가 선이 끊겨 보이지 않는다. */
@@ -249,16 +293,7 @@ final class Edits {
     /** 다음 선을 뒤에 잇는다. 트랙은 구간을 나눠 두어 사이의 빈 거리를 더하지 않고, 구간이 없는 경로는 한 줄로 잇는다. */
     static Gpx joinNext(Gpx gpx, int lineIndex) {
         Line a = gpx.lines().get(lineIndex), b = gpx.lines().get(lineIndex + 1);
-        List<Segment> segments;
-        if (a.route()) {
-            List<Point> points = a.points();
-            points.addAll(b.points());
-            segments = List.of(new Segment(points, null));
-        } else {
-            segments = new ArrayList<>(a.segments());
-            segments.addAll(b.segments());
-        }
-        return removeLine(setLine(gpx, lineIndex, with(a, segments)), lineIndex + 1);
+        return removeLine(setLine(gpx, lineIndex, joined(a, inSequence(List.of(a, b)))), lineIndex + 1);
     }
 
     /** 방향을 뒤집는다. 시각은 거꾸로 흐르지 않게, 같은 시작과 끝 사이에서 간격만 뒤집는다. */

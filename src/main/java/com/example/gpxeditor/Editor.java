@@ -220,7 +220,7 @@ final class Editor {
     void pasteInto(int after) {
         if (clip == null || clip.lines().isEmpty() || active() == null) return;
         List<Segment> segments = new ArrayList<>();
-        for (Line l : clip.lines()) segments.addAll(l.segments());
+        for (Line l : Edits.inSequence(clip.lines())) segments.addAll(l.segments());
         Line all = new Line("", false, segments, null);
         int start = after < 0 ? active().size() : after + 1;
         Gpx next = Edits.setLine(gpx(), line(), Edits.paste(active(), after, all));
