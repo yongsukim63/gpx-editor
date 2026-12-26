@@ -3,6 +3,7 @@ package com.example.gpxeditor;
 import com.example.gpxeditor.Gpx.Line;
 import com.example.gpxeditor.Gpx.Point;
 import com.example.gpxeditor.Gpx.Segment;
+import com.example.gpxeditor.Gpx.Style;
 import com.example.gpxeditor.Gpx.Waypoint;
 import java.time.Duration;
 import java.time.Instant;
@@ -11,6 +12,7 @@ import java.util.BitSet;
 import java.util.Collections;
 import java.util.List;
 import java.util.function.IntPredicate;
+import java.util.function.UnaryOperator;
 
 /** 편집 동작. 받은 값은 그대로 두고 바뀐 새 값을 돌려준다. */
 final class Edits {
@@ -47,11 +49,15 @@ final class Edits {
     }
 
     static Line rename(Line line, String name) {
-        return new Line(name, line.route(), line.segments(), line.xml());
+        return new Line(name, line.route(), line.segments(), line.style(), line.xml());
+    }
+
+    static Line restyle(Line line, Style style) {
+        return new Line(line.name(), line.route(), line.segments(), style, line.xml());
     }
 
     private static Line with(Line line, List<Segment> segments) {
-        return new Line(line.name(), line.route(), segments, line.xml());
+        return new Line(line.name(), line.route(), segments, line.style(), line.xml());
     }
 
     static Line move(Line line, int index, double lat, double lon) {
@@ -114,6 +120,98 @@ final class Edits {
             if (!points.isEmpty()) result.add(new Segment(points, s.xml()));
         }
         return with(line, result);
+    }
+
+    /** wanted인 점이 이어진 토막마다 선을 하나씩 만든다. */
+    static List<Line> runs(Line line, IntPredicate wanted) {
+        List<Line> result = new ArrayList<>();
+        int size = line.size();
+        for (int i = 0; i < size; i++) {
+            if (!wanted.test(i)) continue;
+            int first = i;
+            while (i + 1 < size && wanted.test(i + 1)) i++;
+            int last = i;
+            result.add(keep(line, k -> k >= first && k <= last));
+        }
+        return result;
+    }
+
+    /**
+     * 고른 점과 지점을 지운다. 중간을 지운 선은 남은 토막마다 다른 선으로 나누고, connect이면 나누지 않고 이어 둔다.
+     * 점이 남지 않은 선은 없앤다.
+     */
+    static Gpx remove(Gpx gpx, Picks picks, boolean connect) {
+        List<Line> lines = new ArrayList<>();
+        for (int i = 0; i < gpx.lines().size(); i++) {
+            Line line = gpx.lines().get(i);
+            BitSet gone = picks.points().get(i);
+            if (gone == null) {
+                lines.add(line);
+                continue;
+            }
+            if (connect) {
+                Line rest = keep(line, k -> !gone.get(k));
+                if (rest.size() > 0) lines.add(rest);
+                continue;
+            }
+            int n = 0;
+            for (Line part : runs(line, k -> !gone.get(k))) lines.add(++n == 1 ? part : rename(part, line.name() + " (" + n + ")"));
+        }
+        List<Waypoint> waypoints = new ArrayList<>();
+        for (int i = 0; i < gpx.waypoints().size(); i++) if (!picks.waypoints().contains(i)) waypoints.add(gpx.waypoints().get(i));
+        return new Gpx(lines, waypoints, gpx.xml());
+    }
+
+    /** 고른 부분만 꺼낸다. 떨어진 토막이 서로 이어지지 않도록 트랙은 구간으로, 구간이 없는 경로는 다른 선으로 나눈다. */
+    static Gpx extract(Gpx gpx, Picks picks) {
+        List<Line> lines = new ArrayList<>();
+        picks.points().forEach((i, wanted) -> {
+            Line line = gpx.lines().get(i);
+            List<Line> parts = runs(line, wanted::get);
+            if (line.route()) lines.addAll(parts);
+            else if (!parts.isEmpty()) lines.add(with(line, parts.stream().flatMap(p -> p.segments().stream()).toList()));
+        });
+        return new Gpx(lines, picks.waypoints().stream().map(gpx.waypoints()::get).toList(), null);
+    }
+
+    /** 고른 점과 지점을 모두 옮긴다. */
+    static Gpx transform(Gpx gpx, Picks picks, UnaryOperator<Point> move) {
+        List<Line> lines = new ArrayList<>(gpx.lines());
+        picks.points().forEach((index, wanted) -> {
+            List<Segment> segments = new ArrayList<>();
+            int i = 0;
+            for (Segment s : lines.get(index).segments()) {
+                List<Point> points = new ArrayList<>();
+                for (Point p : s.points()) points.add(wanted.get(i++) ? move.apply(p) : p);
+                segments.add(new Segment(points, s.xml()));
+            }
+            lines.set(index, with(lines.get(index), segments));
+        });
+        List<Waypoint> waypoints = new ArrayList<>(gpx.waypoints());
+        for (int i : picks.waypoints()) waypoints.set(i, waypoints.get(i).at(move.apply(waypoints.get(i).point())));
+        return new Gpx(lines, waypoints, gpx.xml());
+    }
+
+    /**
+     * a번 선의 한쪽 끝과 b번 선의 한쪽 끝을 선으로 잇는다. a의 이름과 방향을 따르고, 방향이 맞지 않으면 b를 뒤집는다.
+     * {@link #joinNext}와 달리 사이가 비지 않고 한 구간이 된다.
+     */
+    static Gpx connect(Gpx gpx, int a, boolean aStart, int b, boolean bStart) {
+        Line base = gpx.lines().get(a), other = gpx.lines().get(b);
+        if (aStart == bStart) other = reverse(other);
+        List<Segment> left = new ArrayList<>(keep(aStart ? other : base, i -> true).segments());
+        List<Segment> right = new ArrayList<>(keep(aStart ? base : other, i -> true).segments());
+        Segment end = left.remove(left.size() - 1), start = right.remove(0);
+        List<Point> points = new ArrayList<>(end.points());
+        Point last = points.get(points.size() - 1), first = start.points().get(0);
+        // 둘로 나눌 때 양쪽에 들어간 같은 점은 하나만 남긴다.
+        boolean same = last.lat() == first.lat() && last.lon() == first.lon();
+        points.addAll(start.points().subList(same ? 1 : 0, start.points().size()));
+        left.add(new Segment(points, aStart ? start.xml() : end.xml()));
+        left.addAll(right);
+        Line joined = with(base, left);
+        if (base.route()) joined = with(base, List.of(new Segment(joined.points(), null)));
+        return removeLine(setLine(gpx, a, joined), b);
     }
 
     /** after번 점 뒤에 clip을 넣는다(-1이면 맨 뒤). {@link #joinNext}처럼 트랙은 구간을 나눠 두고, 경로는 한 줄로 잇는다. */

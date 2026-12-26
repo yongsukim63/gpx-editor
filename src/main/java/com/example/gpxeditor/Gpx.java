@@ -35,7 +35,40 @@ record Gpx(List<Line> lines, List<Waypoint> waypoints, Element xml) {
         }
     }
 
-    record Waypoint(String name, Point point) {}
+    /** desc는 설명, sym은 아이콘 이름(GPX의 sym). 없으면 빈 글. */
+    record Waypoint(String name, String desc, String sym, Point point) {
+        Waypoint(String name, Point point) {
+            this(name, "", "", point);
+        }
+
+        Waypoint at(Point newPoint) {
+            return new Waypoint(name, desc, sym, newPoint);
+        }
+    }
+
+    enum Dash {
+        SOLID("실선"), DASH("파선"), DOT("점선"), DASH_DOT("일점쇄선"), DOUBLE("겹선"), RAIL("철도");
+
+        final String label;
+
+        Dash(String label) {
+            this.label = label;
+        }
+
+        @Override
+        public String toString() {
+            return label;
+        }
+    }
+
+    /** 선 모양. color가 null이면 목록 차례에 따라 정한 색을, width가 0이면 기본 굵기를 쓴다. */
+    record Style(Integer color, int width, Dash dash, boolean hidden) {
+        static final Style AUTO = new Style(null, 0, Dash.SOLID, false);
+
+        Style withHidden(boolean value) {
+            return new Style(color, width, dash, value);
+        }
+    }
 
     record Segment(List<Point> points, Element xml) {
         Segment {
@@ -44,7 +77,11 @@ record Gpx(List<Line> lines, List<Waypoint> waypoints, Element xml) {
     }
 
     /** 트랙(trk)이나 경로(rte) 하나. 점 번호는 구간을 이어 센 번호다. */
-    record Line(String name, boolean route, List<Segment> segments, Element xml) {
+    record Line(String name, boolean route, List<Segment> segments, Style style, Element xml) {
+        Line(String name, boolean route, List<Segment> segments, Element xml) {
+            this(name, route, segments, Style.AUTO, xml);
+        }
+
         Line {
             segments = List.copyOf(segments);
         }

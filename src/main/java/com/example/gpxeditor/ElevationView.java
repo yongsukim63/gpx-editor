@@ -118,7 +118,7 @@ final class ElevationView extends JComponent {
             first = false;
         }
         g.setStroke(new BasicStroke(2));
-        g.setColor(MapView.COLORS[editor.line() % MapView.COLORS.length]);
+        g.setColor(MapView.color(editor.active(), editor.line()));
         g.draw(path);
         g.setStroke(new BasicStroke(1));
         g.setColor(Color.GRAY);

@@ -4,14 +4,19 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import com.example.gpxeditor.Gpx.Line;
 import com.example.gpxeditor.Gpx.Point;
+import com.example.gpxeditor.Gpx.Dash;
 import com.example.gpxeditor.Gpx.Segment;
+import com.example.gpxeditor.Gpx.Style;
 import com.example.gpxeditor.Gpx.Waypoint;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.BitSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -240,5 +245,143 @@ class GpxEditorTest {
         editor.deletePoints();
         assertTrue(editor.gpx().lines().isEmpty());
         assertEquals(-1, editor.line());
+    }
+
+    private static BitSet bits(int... indices) {
+        BitSet bits = new BitSet();
+        for (int i : indices) bits.set(i);
+        return bits;
+    }
+
+    private static List<Integer> sizes(Gpx gpx) {
+        return gpx.lines().stream().map(Line::size).toList();
+    }
+
+    private static List<Double> lats(Line line) {
+        return line.points().stream().map(Point::lat).toList();
+    }
+
+    @Test
+    void deletesAndMovesSeveralThingsTogether() throws IOException {
+        Editor editor = new Editor();
+        editor.open(Edits.append(sample(), sample()));
+        Picks picks = new Picks(Map.of(0, bits(1, 3), 1, bits(0, 1, 2, 3, 4)), Set.of(1));
+        editor.pick(picks);
+        assertEquals(-1, editor.line());
+        editor.drag(Edits.transform(editor.gpx(), picks, p -> p.at(p.lat() + 1, p.lon())));
+        editor.endDrag();
+        assertEquals(List.of(37.0, 38.001, 37.002, 38.010, 37.011), lats(editor.gpx().lines().get(0)));
+        assertEquals(List.of(37.5, 38.5), editor.gpx().waypoints().stream().map(w -> w.point().lat()).toList());
+        assertEquals(picks, editor.picked(), "옮긴 뒤에도 고른 채로 있다");
+        editor.deletePoints();
+        assertEquals(List.of(1, 1, 1), sizes(editor.gpx()));
+        assertEquals(List.of("트랙", "트랙 (2)", "트랙 (3)"), editor.gpx().lines().stream().map(Line::name).toList());
+        assertEquals(1, editor.gpx().waypoints().size());
+        editor.undo();
+        editor.deleteAndConnect();
+        assertEquals(List.of(3), sizes(editor.gpx()));
+    }
+
+    @Test
+    void copiesSeveralLinesWithoutBridgingGaps() throws IOException {
+        Editor editor = new Editor();
+        editor.open(Edits.append(sample(), sample()));
+        editor.pick(new Picks(Map.of(0, bits(0, 2), 1, bits(3, 4)), Set.of(0)));
+        editor.copy();
+        editor.pasteAsNewLine();
+        assertEquals(List.of(5, 5, 2, 2), sizes(editor.gpx()));
+        assertEquals(2, editor.gpx().lines().get(2).segments().size(), "떨어진 점을 선으로 잇지 않는다");
+        assertEquals(3, editor.gpx().waypoints().size());
+    }
+
+    @Test
+    void oneRangeIsAnOrdinarySelection() throws IOException {
+        Editor editor = new Editor();
+        editor.open(sample());
+        editor.pick(new Picks(Map.of(0, bits(1, 2, 3)), Set.of()));
+        assertEquals(List.of(0, 1, 3), List.of(editor.line(), editor.from(), editor.to()));
+        editor.pick(Picks.waypoint(0));
+        assertEquals(List.of(-1, 0), List.of(editor.line(), editor.selectedWaypoint()));
+        assertEquals(Picks.waypoint(0), Picks.range(0, 0, 4).plus(Picks.waypoint(0)).minus(Picks.range(0, 0, 4)));
+    }
+
+    @Test
+    void connectsAnyTwoEnds() {
+        Line a = line("a", 1, 2), b = line("b", 3, 4);
+        Gpx gpx = new Gpx(List.of(b, a), List.of(), null);
+        assertEquals(List.of(1.0, 2.0, 3.0, 4.0), lats(Edits.connect(gpx, 1, false, 0, true).lines().get(0)));
+        assertEquals(List.of(1.0, 2.0, 4.0, 3.0), lats(Edits.connect(gpx, 1, false, 0, false).lines().get(0)));
+        assertEquals(List.of(3.0, 4.0, 1.0, 2.0), lats(Edits.connect(gpx, 1, true, 0, false).lines().get(0)));
+        assertEquals(List.of(4.0, 3.0, 1.0, 2.0), lats(Edits.connect(gpx, 1, true, 0, true).lines().get(0)));
+        Editor editor = new Editor();
+        editor.open(gpx);
+        editor.connect(1, false, 0, true);
+        assertEquals(List.of(0, 1), List.of(editor.line(), editor.active().segments().size()));
+        assertEquals("a", editor.active().name());
+        Gpx split = Edits.split(new Gpx(List.of(line("c", 1, 2, 3)), List.of(), null), 0, 1);
+        assertEquals(List.of(1.0, 2.0, 3.0), lats(Edits.connect(split, 0, false, 1, true).lines().get(0)), "나눈 점이 겹치지 않는다");
+    }
+
+    private static Line line(String name, double... lats) {
+        List<Point> points = java.util.Arrays.stream(lats).mapToObj(lat -> new Point(lat, 127, null, null, null)).toList();
+        return new Line(name, false, List.of(new Segment(points, null)), null);
+    }
+
+    @Test
+    void savesStyleBesideOtherExtensions() throws IOException {
+        String garmin = SAMPLE.replace("<type>hiking</type>", "<type>hiking</type><extensions><g:TrackExtension xmlns:g=\"http://www.garmin.com/xmlschemas/GpxExtensions/v3\">"
+                + "<g:DisplayColor>Blue</g:DisplayColor></g:TrackExtension></extensions>");
+        Gpx gpx = GpxFile.parse(garmin.getBytes(StandardCharsets.UTF_8));
+        assertEquals(0x0000FF, gpx.lines().get(0).style().color());
+        assertFalse(xml(gpx).contains("gpx_style"), "고치지 않았으면 더하지 않는다");
+        Style style = new Style(0xFE0102, 5, Dash.DASH_DOT, true);
+        for (Gpx start : List.of(gpx, sample(), new Gpx(List.of(line("새", 1, 2)), List.of(), null))) {
+            String out = xml(Edits.setLine(start, 0, Edits.restyle(start.lines().get(0), style)));
+            Gpx again = GpxFile.parse(out.getBytes(StandardCharsets.UTF_8));
+            assertEquals(style, again.lines().get(0).style(), out);
+            assertTrue(out.indexOf("fe0102") < out.indexOf("<trkseg>"), out);
+            String reset = xml(Edits.setLine(again, 0, Edits.restyle(again.lines().get(0), Style.AUTO)));
+            assertEquals(Style.AUTO, GpxFile.parse(reset.getBytes(StandardCharsets.UTF_8)).lines().get(0).style(), reset);
+            assertFalse(reset.contains("gpx_style"), reset);
+        }
+        String out = xml(Edits.setLine(gpx, 0, Edits.restyle(gpx.lines().get(0), style)));
+        assertTrue(out.contains("DisplayColor>Red<"), out);
+    }
+
+    @Test
+    void savesStyleInGpx10() throws IOException {
+        Gpx old = GpxFile.parse(("<gpx version=\"1.0\" xmlns=\"http://www.topografix.com/GPX/1/0\"><trk><name>a</name><trkseg><trkpt lat=\"1\" lon=\"2\"/></trkseg></trk></gpx>")
+                .getBytes(StandardCharsets.UTF_8));
+        Style style = new Style(0x123456, 0, Dash.DOT, false);
+        String out = xml(Edits.setLine(old, 0, Edits.restyle(old.lines().get(0), style)));
+        assertFalse(out.contains("extensions"), out);
+        assertEquals(style, GpxFile.parse(out.getBytes(StandardCharsets.UTF_8)).lines().get(0).style());
+    }
+
+    @Test
+    void styleSurvivesEditing() throws IOException {
+        Editor editor = new Editor();
+        editor.open(sample());
+        editor.select(0, 2, 2);
+        editor.restyle(Set.of(0), s -> new Style(0x112233, 3, Dash.RAIL, false));
+        assertEquals(2, editor.from(), "고른 점이 그대로다");
+        editor.deletePoints();
+        assertEquals(List.of(0x112233, 0x112233), editor.gpx().lines().stream().map(l -> l.style().color()).toList());
+    }
+
+    @Test
+    void savesWaypointIconAndDescription() throws IOException {
+        Gpx gpx = sample();
+        Waypoint w = gpx.waypoints().get(0);
+        assertEquals("Summit", w.sym());
+        String out = xml(Edits.setWaypoints(gpx, List.of(new Waypoint("정상", "바람 많음", Symbol.WATER.sym, w.point())))).replaceAll("\\R", "");
+        assertTrue(out.contains("<name>정상</name><desc>바람 많음</desc><sym>Drinking Water</sym>"), out);
+        Gpx comment = GpxFile.parse("<gpx><wpt lat=\"1\" lon=\"2\"><name>a</name><cmt>메모</cmt><type>t</type></wpt></gpx>".getBytes(StandardCharsets.UTF_8));
+        Waypoint c = comment.waypoints().get(0);
+        assertEquals("메모", c.desc());
+        out = xml(Edits.setWaypoints(comment, List.of(new Waypoint("a", "새 메모", "Flag, Red", c.point())))).replaceAll("\\R", "");
+        assertTrue(out.contains("<cmt>새 메모</cmt><sym>Flag, Red</sym><type>t</type>"), out);
+        assertEquals(Symbol.FLAG, Symbol.of("Flag, Red"));
+        assertNull(Symbol.of("Fishing"));
     }
 }
