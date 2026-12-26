@@ -91,6 +91,7 @@ final class MainFrame extends JFrame {
 
     MainFrame(Path cache) {
         super(TITLE);
+        setIconImages(AppIcon.images());
         map = new MapView(editor, cache);
         settings = new Settings(cache.resolveSibling("settings.properties"));
         list.setSelectionMode(ListSelectionModel.MULTIPLE_INTERVAL_SELECTION);

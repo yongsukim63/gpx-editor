@@ -2,6 +2,10 @@
 
 GPX 파일을 지도에 보여 주고 고치는 데스크톱 앱입니다. (Java 17 / Maven / Swing)
 
+Windows용 설치 파일은 [릴리스](https://github.com/yongsukim63/gpx-editor/releases/latest)에서 받습니다. Java를 따로 설치하지 않아도 됩니다.
+
+처음 쓰는 분은 그림이 있는 [사용설명서(PDF)](docs/GPX편집기-사용설명서.pdf)를 보세요. 원본은 `docs/GPX편집기-사용설명서.html`입니다.
+
 ## 빌드 및 실행
 
 ```bash
@@ -10,6 +14,17 @@ java -jar target/gpx-editor-0.1.0.jar
 ```
 
 뒤에 GPX 파일 경로를 하나 이상 적으면 그 파일을 열면서 시작합니다.
+
+### 설치 파일 만들기
+
+JDK 21과 [Inno Setup](https://jrsoftware.org/isinfo.php) 6 이상이 필요합니다. Java까지 담은 Windows용 설치 파일이 `dist` 폴더에 생깁니다.
+
+```powershell
+mvn package
+powershell -ExecutionPolicy Bypass -File build-installer.ps1
+```
+
+Inno Setup이 기본 위치에 없으면 뒤에 `-Iscc "ISCC.exe의 경로"`를 적습니다. 들어가는 라이브러리의 라이선스는 `src/main/package/licenses`에 있습니다.
 
 ## 사용법
 
