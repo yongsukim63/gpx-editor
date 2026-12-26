@@ -99,12 +99,16 @@ final class Edits {
     }
 
     static Line addLast(Line line, Point point) {
+        return addLast(line, List.of(point));
+    }
+
+    static Line addLast(Line line, List<Point> added) {
         List<Segment> result = new ArrayList<>(line.segments());
-        if (result.isEmpty()) result.add(new Segment(List.of(point), null));
+        if (result.isEmpty()) result.add(new Segment(added, null));
         else {
             Segment last = result.remove(result.size() - 1);
             List<Point> points = new ArrayList<>(last.points());
-            points.add(point);
+            points.addAll(added);
             result.add(new Segment(points, last.xml()));
         }
         return with(line, result);

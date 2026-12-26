@@ -44,6 +44,7 @@ import javax.swing.JLabel;
 import javax.swing.JList;
 import javax.swing.JMenu;
 import javax.swing.JMenuBar;
+import javax.swing.JMenuItem;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JPopupMenu;
@@ -55,6 +56,7 @@ import javax.swing.JToolBar;
 import javax.swing.KeyStroke;
 import javax.swing.ListSelectionModel;
 import javax.swing.SwingUtilities;
+import javax.swing.SwingWorker;
 import javax.swing.TransferHandler;
 import javax.swing.filechooser.FileNameExtensionFilter;
 import org.w3c.dom.Document;
@@ -72,6 +74,14 @@ final class MainFrame extends JFrame {
     /** 읽어 온 문서의 파일 이름. 여러 파일을 열었을 때 선이 어느 파일에서 왔는지 보여 준다. */
     private final Map<Document, String> sources = new WeakHashMap<>();
     private boolean showSources;
+    private final JMenu maps = new JMenu("지도");
+    private final List<MapsforgeMap> mapFiles = new ArrayList<>();
+    private JMenu overlay;
+    /** 지도 파일을 처음 열 때 읽는다. 그전에는 null. */
+    private MapTheme theme;
+    /** 열어 둔 지도 파일 가까이에서 찾은 테마. */
+    private final Map<Path, ThemeFile> nearThemes = new java.util.TreeMap<>();
+    private final Settings settings;
     private final JPopupMenu listMenu = new JPopupMenu();
     private Gpx listed;
     private boolean updating;
@@ -82,6 +92,7 @@ final class MainFrame extends JFrame {
     MainFrame(Path cache) {
         super(TITLE);
         map = new MapView(editor, cache);
+        settings = new Settings(cache.resolveSibling("settings.properties"));
         list.setSelectionMode(ListSelectionModel.MULTIPLE_INTERVAL_SELECTION);
         list.setCellRenderer(new ItemRenderer());
         // 목록에 딸린 복사/붙이기 단축키가 메뉴의 단축키를 가로채지 않게 한다.
@@ -105,6 +116,9 @@ final class MainFrame extends JFrame {
             }
         });
         buildMenus();
+        overlay = overlayMenu();
+        restoreMaps();
+        restoreRouting();
         JPanel center = new JPanel(new BorderLayout());
         center.add(buildDrawingBar(), BorderLayout.WEST);
         center.add(map);
@@ -218,15 +232,10 @@ final class MainFrame extends JFrame {
         Action remove = action("목록에서 고른 선과 지점 삭제", null, hasItem, this::removeItems);
         edit.add(remove);
 
+        edit.addSeparator();
+        edit.add(routingMenu());
+
         JMenu view = new JMenu("보기");
-        ButtonGroup group = new ButtonGroup();
-        for (MapSource source : MapSource.values()) {
-            JRadioButtonMenuItem item = new JRadioButtonMenuItem(source.label, source == MapSource.OSM);
-            item.addActionListener(e -> map.setSource(source));
-            group.add(item);
-            view.add(item);
-        }
-        view.addSeparator();
         view.add(check("트랙 보이기", "ctrl T", map::showsTracks, on -> map.show(on, map.showsRoutes(), map.showsWaypoints(), map.showsNames())));
         view.add(check("경로 보이기", "ctrl R", map::showsRoutes, on -> map.show(map.showsTracks(), on, map.showsWaypoints(), map.showsNames())));
         view.add(check("지점 보이기", "ctrl W", map::showsWaypoints, on -> map.show(map.showsTracks(), map.showsRoutes(), on, map.showsNames())));
@@ -259,6 +268,7 @@ final class MainFrame extends JFrame {
         bar.add(fileMenu);
         bar.add(edit);
         bar.add(view);
+        bar.add(maps);
         setJMenuBar(bar);
 
         JToolBar tools = new JToolBar();
@@ -295,6 +305,7 @@ final class MainFrame extends JFrame {
         tool(bar, group, MapView.Mode.ZOOM, ToolIcon.MAGNIFIER, "돋보기", "사각형으로 끈 곳을 확대합니다");
         bar.addSeparator();
         tool(bar, group, MapView.Mode.LINE, ToolIcon.LINE, "선 그리기", "클릭할 때마다 점이 이어집니다");
+        tool(bar, group, MapView.Mode.ROUTE, ToolIcon.ROUTE, "길 따라 그리기 (BRouter)", "클릭한 곳까지 길을 찾아 이어 줍니다.<br>누른 곳의 좌표를 BRouter 서버로 보냅니다");
         tool(bar, group, MapView.Mode.FREEHAND, ToolIcon.FREEHAND, "자유롭게 그리기", "누른 채 움직인 대로 선이 됩니다");
         tool(bar, group, MapView.Mode.JOIN, ToolIcon.JOIN, "선 끝 잇기", "선 끝에서 다른 선 끝까지 끌면 한 선이 됩니다");
         tool(bar, group, MapView.Mode.WAYPOINT, ToolIcon.WAYPOINT, "지점 추가", "클릭한 곳에 지점을 넣습니다");
@@ -310,6 +321,357 @@ final class MainFrame extends JFrame {
         group.add(button);
         bar.add(button);
         toolButtons.put(mode, button);
+    }
+
+    // ---- 바탕지도와 길 찾기 설정 ----
+
+    /** 지난번에 켜 둔 지도를 다시 켠다. 옮기거나 지운 파일은 건너뛴다. */
+    private void restoreMaps() {
+        for (String path : settings.list("maps.files")) {
+            try {
+                mapFiles.add(new MapsforgeMap(Path.of(path), theme()));
+            } catch (IOException | RuntimeException e) {
+                // 다시 열면 된다.
+            }
+        }
+        List<BaseMap> all = allMaps();
+        if (!settings.get("maps.shown", "-").equals("-")) {
+            List<String> shown = settings.list("maps.shown");
+            for (BaseMap m : all) map.showSource(m, shown.contains(id(m)));
+            // 켜 둔 지도 파일이 없어졌는데 빈 화면만 나오지 않게 한다.
+            if (!shown.isEmpty() && all.stream().noneMatch(map::showsSource)) map.showSource(MapSource.OSM, true);
+        }
+        buildMapMenu();
+        findThemes(List.copyOf(mapFiles), false);
+    }
+
+    private List<BaseMap> allMaps() {
+        List<BaseMap> all = new ArrayList<>(List.of(MapSource.values()));
+        all.addAll(mapFiles);
+        return all;
+    }
+
+    private static String id(BaseMap m) {
+        return m instanceof MapsforgeMap f ? f.path.toString() : ((MapSource) m).name();
+    }
+
+    private void saveMaps() {
+        settings.set("maps.files", String.join("\n", mapFiles.stream().map(MainFrame::id).toList()));
+        settings.set("maps.shown", String.join("\n", allMaps().stream().filter(map::showsSource).map(MainFrame::id).toList()));
+    }
+
+    private void buildMapMenu() {
+        maps.removeAll();
+        for (MapSource source : MapSource.values()) {
+            if (source == MapSource.TRAILS) maps.addSeparator();
+            maps.add(mapItem(source));
+        }
+        maps.addSeparator();
+        for (MapsforgeMap file : mapFiles) maps.add(mapItem(file));
+        maps.add(menuItem("Mapsforge 지도 파일 열기(.map)...", this::chooseMaps));
+        if (!mapFiles.isEmpty()) {
+            JMenu close = new JMenu("지도 파일 닫기"), show = new JMenu("지도 파일의 지역으로 가기");
+            for (MapsforgeMap file : mapFiles) {
+                close.add(menuItem(file.label(), () -> closeMap(file)));
+                show.add(menuItem(file.label(), () -> map.show(file)));
+            }
+            maps.add(show);
+            maps.add(close);
+        }
+        maps.add(themeMenu());
+        maps.addSeparator();
+        maps.add(overlay);
+    }
+
+    private JCheckBoxMenuItem mapItem(BaseMap source) {
+        JCheckBoxMenuItem item = new JCheckBoxMenuItem(source.label(), map.showsSource(source));
+        item.addActionListener(e -> {
+            map.showSource(source, item.isSelected());
+            saveMaps();
+        });
+        return item;
+    }
+
+    private static JMenuItem menuItem(String name, Runnable run) {
+        JMenuItem item = new JMenuItem(name);
+        item.addActionListener(e -> run.run());
+        return item;
+    }
+
+    private JMenu overlayMenu() {
+        JMenu menu = new JMenu("겹친 지도의 진하기");
+        ButtonGroup group = new ButtonGroup();
+        for (int percent : new int[] {30, 50, 70}) {
+            JRadioButtonMenuItem item = new JRadioButtonMenuItem(percent + "%", percent == 50);
+            item.addActionListener(e -> map.setOverlay(percent / 100f));
+            group.add(item);
+            menu.add(item);
+        }
+        return menu;
+    }
+
+    private static boolean isMapFile(Path path) {
+        return path.toString().toLowerCase().endsWith(".map");
+    }
+
+    private void chooseMaps() {
+        JFileChooser chooser = new JFileChooser(mapFiles.isEmpty() ? folder : mapFiles.get(0).path.getParent().toFile());
+        chooser.setFileFilter(new FileNameExtensionFilter("Mapsforge 지도 (*.map)", "map"));
+        chooser.setMultiSelectionEnabled(true);
+        if (chooser.showOpenDialog(this) != JFileChooser.APPROVE_OPTION) return;
+        openMaps(Arrays.stream(chooser.getSelectedFiles()).map(File::toPath).toList());
+    }
+
+    /** 지도 파일을 열어 켠다. 파일만 또렷하게 보이도록 인터넷 지도는 끄며, 메뉴에서 다시 켤 수 있다. */
+    void openMaps(List<Path> paths) {
+        MapsforgeMap last = null;
+        List<MapsforgeMap> added = new ArrayList<>();
+        for (Path path : paths) {
+            Path full = path.toAbsolutePath().normalize();
+            MapsforgeMap opened = mapFiles.stream().filter(m -> m.path.equals(full)).findFirst().orElse(null);
+            try {
+                if (opened == null) {
+                    mapFiles.add(opened = new MapsforgeMap(full, theme()));
+                    added.add(opened);
+                }
+            } catch (IOException e) {
+                error("지도를 열지 못했습니다.\n" + path, e);
+                continue;
+            }
+            map.showSource(opened, true);
+            last = opened;
+        }
+        if (last == null) return;
+        for (MapSource source : MapSource.values()) if (source != MapSource.TRAILS) map.showSource(source, false);
+        buildMapMenu();
+        saveMaps();
+        Gpx gpx = editor.gpx();
+        if (gpx.lines().isEmpty() && gpx.waypoints().isEmpty()) map.show(last);
+        status.setText(map.isCenterIn(last) ? "지도를 열었습니다: " + last.path
+                : "지도를 열었지만 지금 보는 곳은 이 지도의 범위 밖입니다. 지도 → 지도 파일의 지역으로 가기로 옮길 수 있습니다.");
+        findThemes(added, true);
+    }
+
+    private void closeMap(MapsforgeMap file) {
+        mapFiles.remove(file);
+        map.forget(file);
+        if (allMaps().stream().noneMatch(map::showsSource)) map.showSource(MapSource.OSM, true);
+        file.close();
+        buildMapMenu();
+        saveMaps();
+    }
+
+    /** 지난번에 쓰던 테마. 파일이 없어졌거나 읽지 못하면 기본 테마. */
+    private MapTheme theme() {
+        if (theme != null) return theme;
+        String file = settings.get("theme.file", "");
+        if (!file.isEmpty()) {
+            try {
+                theme = MapTheme.load(Path.of(file), settings.get("theme.entry", ""), settings.get("theme.style", ""), Set.copyOf(settings.list("theme.overlays")));
+            } catch (IOException | RuntimeException e) {
+                // 아래에서 기본 테마를 쓴다.
+            }
+        }
+        if (theme == null) theme = MapTheme.builtIn();
+        return theme;
+    }
+
+    /**
+     * 지도 가까이의 테마를 뒤에서 찾아 메뉴에 올린다. 폴더가 크면 오래 걸린다.
+     *
+     * @param choose 기본 테마를 쓰고 있으면 지도에 가장 잘 맞는 테마로 바꿀지. 사용자가 고른 테마는 바꾸지 않는다.
+     */
+    private void findThemes(List<MapsforgeMap> files, boolean choose) {
+        if (files.isEmpty()) return;
+        List<org.mapsforge.core.model.Tag> tags = files.get(0).tags();
+        Set<Path> paths = new HashSet<>();
+        Set<Path> folders = new HashSet<>();
+        for (MapsforgeMap f : files) if (folders.add(f.path.getParent())) paths.add(f.path);
+        MapTheme before = theme;
+        new SwingWorker<List<ThemeFile>, Void>() {
+            @Override
+            protected List<ThemeFile> doInBackground() {
+                List<ThemeFile> found = new ArrayList<>();
+                for (Path p : paths) found.addAll(ThemeFile.near(p));
+                return found;
+            }
+
+            @Override
+            protected void done() {
+                List<ThemeFile> found;
+                try {
+                    found = get();
+                } catch (InterruptedException | java.util.concurrent.ExecutionException e) {
+                    return; // 직접 고를 수 있다.
+                }
+                for (ThemeFile t : found) nearThemes.put(t.file(), t);
+                ThemeFile best = ThemeFile.best(found, tags);
+                if (choose && best != null && theme == before && theme.file == null) openTheme(best.file());
+                else buildMapMenu();
+            }
+        }.execute();
+    }
+
+    private JMenu themeMenu() {
+        JMenu menu = new JMenu("지도 파일의 테마");
+        menu.add(menuItem("테마 가져오기(.xml, .zip)...", this::chooseTheme));
+        // 지도 파일이 없으면 테마가 쓰이지 않으므로 아직 읽지 않는다.
+        if (theme == null) return menu;
+        menu.addSeparator();
+        ButtonGroup themes = new ButtonGroup();
+        JRadioButtonMenuItem builtIn = new JRadioButtonMenuItem("기본 테마", theme.file == null);
+        builtIn.addActionListener(e -> setTheme(MapTheme.builtIn()));
+        themes.add(builtIn);
+        menu.add(builtIn);
+        for (ThemeFile near : nearThemes.values()) {
+            JRadioButtonMenuItem item = new JRadioButtonMenuItem(near.name(), near.file().equals(theme.file));
+            item.setToolTipText(near.file().toString());
+            item.addActionListener(e -> openTheme(near.file()));
+            themes.add(item);
+            menu.add(item);
+        }
+        if (theme.file == null) return menu;
+        if (!nearThemes.containsKey(theme.file)) {
+            JRadioButtonMenuItem current = new JRadioButtonMenuItem(theme.label(), true);
+            themes.add(current);
+            menu.add(current);
+        }
+        if (!theme.styles().isEmpty()) {
+            menu.addSeparator();
+            JMenu styles = new JMenu("스타일");
+            ButtonGroup group = new ButtonGroup();
+            for (MapTheme.Choice c : theme.styles()) {
+                JRadioButtonMenuItem item = new JRadioButtonMenuItem(c.title(), c.on());
+                item.addActionListener(e -> reloadTheme(c.id(), null));
+                group.add(item);
+                styles.add(item);
+            }
+            menu.add(styles);
+        }
+        if (!theme.overlays().isEmpty()) {
+            JMenu overlays = new JMenu("표시할 항목");
+            for (MapTheme.Choice c : theme.overlays()) {
+                JCheckBoxMenuItem item = new JCheckBoxMenuItem(c.title(), c.on());
+                item.addActionListener(e -> {
+                    Set<String> on = new HashSet<>();
+                    for (MapTheme.Choice o : theme.overlays()) if (o.id().equals(c.id()) ? item.isSelected() : o.on()) on.add(o.id());
+                    reloadTheme(theme.style(), on);
+                });
+                overlays.add(item);
+            }
+            menu.add(overlays);
+        }
+        return menu;
+    }
+
+    private static boolean isThemeFile(Path path) {
+        String name = path.toString().toLowerCase();
+        return name.endsWith(".xml") || name.endsWith(".zip");
+    }
+
+    private void chooseTheme() {
+        JFileChooser chooser = new JFileChooser(theme != null && theme.file != null ? theme.file.getParent().toFile()
+                : mapFiles.isEmpty() ? folder : mapFiles.get(0).path.getParent().toFile());
+        chooser.setFileFilter(new FileNameExtensionFilter("Mapsforge 테마 (*.xml, *.zip)", "xml", "zip"));
+        if (chooser.showOpenDialog(this) == JFileChooser.APPROVE_OPTION) openTheme(chooser.getSelectedFile().toPath());
+    }
+
+    void openTheme(Path path) {
+        try {
+            List<String> entries = MapTheme.entries(path);
+            Object entry = entries.get(0);
+            if (entries.size() > 1) {
+                entry = JOptionPane.showInputDialog(this, "압축 파일에 테마가 여러 개 있습니다. 쓸 테마를 고르세요.", "테마 가져오기",
+                        JOptionPane.PLAIN_MESSAGE, null, entries.toArray(), entry);
+                if (entry == null) return;
+            }
+            setTheme(MapTheme.load(path, (String) entry, "", null));
+            status.setText(mapFiles.isEmpty() ? "테마를 가져왔습니다. 지도 파일(.map)을 열면 이 테마로 그립니다." : "테마를 바꿨습니다: " + theme.label());
+        } catch (IOException e) {
+            error("테마를 가져오지 못했습니다.\n" + path, e);
+            buildMapMenu();
+        }
+    }
+
+    private void reloadTheme(String style, Set<String> overlays) {
+        try {
+            setTheme(MapTheme.load(theme.file, theme.entry, style, overlays));
+        } catch (IOException e) {
+            error("테마를 다시 읽지 못했습니다.\n" + theme.file, e);
+            buildMapMenu();
+        }
+    }
+
+    /** 열어 둔 지도 파일을 모두 새 테마로 다시 연다. 그리던 옛 타일이 섞이지 않도록 지도를 새로 만든다. */
+    private void setTheme(MapTheme next) {
+        theme = next;
+        org.mapsforge.map.awt.graphics.AwtGraphicFactory.clearResourceMemoryCache();
+        for (MapsforgeMap old : List.copyOf(mapFiles)) {
+            try {
+                MapsforgeMap fresh = new MapsforgeMap(old.path, next);
+                mapFiles.set(mapFiles.indexOf(old), fresh);
+                if (map.showsSource(old)) map.showSource(fresh, true);
+            } catch (IOException e) {
+                mapFiles.remove(old);
+                error("지도를 다시 열지 못했습니다.\n" + old.path, e);
+            }
+            map.forget(old);
+            old.close();
+        }
+        settings.set("theme.file", next.file == null ? "" : next.file.toString());
+        settings.set("theme.entry", next.entry);
+        settings.set("theme.style", next.style());
+        settings.set("theme.overlays", String.join("\n", next.overlays().stream().filter(MapTheme.Choice::on).map(MapTheme.Choice::id).toList()));
+        buildMapMenu();
+        saveMaps();
+    }
+
+    private BRouter.Profile routeProfile() {
+        for (BRouter.Profile p : BRouter.Profile.values()) if (p.name().equals(settings.get("brouter.profile", ""))) return p;
+        return BRouter.Profile.HIKING;
+    }
+
+    private void restoreRouting() {
+        String server = settings.get("brouter.server", BRouter.PUBLIC);
+        map.setRouting(isServer(server) ? server : BRouter.PUBLIC, routeProfile());
+    }
+
+    private static boolean isServer(String text) {
+        try {
+            java.net.URI uri = new java.net.URI(text);
+            return ("http".equals(uri.getScheme()) || "https".equals(uri.getScheme())) && uri.getHost() != null && uri.getQuery() == null;
+        } catch (java.net.URISyntaxException e) {
+            return false;
+        }
+    }
+
+    private JMenu routingMenu() {
+        JMenu menu = new JMenu("길 따라 그리기 설정 (BRouter)");
+        ButtonGroup group = new ButtonGroup();
+        for (BRouter.Profile profile : BRouter.Profile.values()) {
+            JRadioButtonMenuItem item = new JRadioButtonMenuItem(profile.label, profile == routeProfile());
+            item.addActionListener(e -> {
+                settings.set("brouter.profile", profile.name());
+                restoreRouting();
+                update();
+            });
+            group.add(item);
+            menu.add(item);
+        }
+        menu.addSeparator();
+        menu.add(menuItem("서버 주소...", () -> {
+            String text = (String) JOptionPane.showInputDialog(this, "BRouter 서버 주소입니다. PC에서 직접 돌리는 서버는 보통\nhttp://localhost:17777/brouter 입니다. 비우면 공개 서버를 씁니다.",
+                    "BRouter 서버", JOptionPane.PLAIN_MESSAGE, null, null, settings.get("brouter.server", BRouter.PUBLIC));
+            if (text == null) return;
+            String server = text.isBlank() ? BRouter.PUBLIC : text.strip();
+            if (!isServer(server)) {
+                JOptionPane.showMessageDialog(this, "http:// 나 https:// 로 시작하는 주소를 적어 주세요.", TITLE, JOptionPane.WARNING_MESSAGE);
+                return;
+            }
+            settings.set("brouter.server", server);
+            restoreRouting();
+        }));
+        return menu;
     }
 
     // ---- 화면 맞추기 ----
@@ -381,6 +743,8 @@ final class MainFrame extends JFrame {
     private String statusText() {
         switch (map.mode()) {
             case LINE: return "지도를 클릭하면 점이 이어집니다. Esc나 오른쪽 클릭으로 마칩니다.";
+            case ROUTE: return map.isRouting() ? "BRouter에서 길을 찾고 있습니다. Esc로 그만둡니다."
+                    : "클릭한 곳까지 길을 따라 이어집니다(" + routeProfile().label + "). Esc나 오른쪽 클릭으로 마칩니다.";
             case FREEHAND: return "누른 채 움직이면 선이 그려집니다. 고른 선의 끝에서 시작하면 그 선에 이어집니다. Esc나 오른쪽 클릭으로 마칩니다.";
             case JOIN: return "선의 끝에서 다른 선의 끝까지 끌면 한 선이 됩니다. Esc나 오른쪽 클릭으로 마칩니다.";
             case WAYPOINT: return "지점을 넣을 곳을 클릭하세요. Esc로 취소합니다.";
@@ -545,7 +909,15 @@ final class MainFrame extends JFrame {
     }
 
     /** 여러 개면 합쳐서 새 문서로 연다. 저장할 때 원본 가운데 하나를 덮어쓰지 않도록 파일 이름은 비워 둔다. */
-    void open(List<Path> paths) {
+    void open(List<Path> all) {
+        List<Path> mapPaths = all.stream().filter(MainFrame::isMapFile).toList();
+        List<Path> paths = all.stream().filter(p -> !isMapFile(p) && !isThemeFile(p)).toList();
+        all.stream().filter(MainFrame::isThemeFile).findFirst().ifPresent(this::openTheme);
+        if (!paths.isEmpty()) openGpx(paths);
+        if (!mapPaths.isEmpty()) openMaps(mapPaths);
+    }
+
+    private void openGpx(List<Path> paths) {
         Gpx gpx = readAll(Gpx.EMPTY, paths);
         if (gpx == Gpx.EMPTY) return;
         folder = paths.get(0).toAbsolutePath().getParent().toFile();
@@ -641,8 +1013,8 @@ final class MainFrame extends JFrame {
                 for (Object f : (List<?>) support.getTransferable().getTransferData(DataFlavor.javaFileListFlavor)) paths.add(((File) f).toPath());
                 // 끌어다 놓기가 끝난 다음에 물어봐야 탐색기가 멈추지 않는다.
                 SwingUtilities.invokeLater(() -> {
-                    if (!confirmDiscard()) return;
-                    open(paths);
+                    // 지도나 테마 파일만 놓았으면 편집 중인 내용은 그대로다.
+                    if (paths.stream().allMatch(p -> isMapFile(p) || isThemeFile(p)) || confirmDiscard()) open(paths);
                 });
                 return true;
             } catch (Exception e) {

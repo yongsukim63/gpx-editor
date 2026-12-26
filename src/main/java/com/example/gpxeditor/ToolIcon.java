@@ -18,7 +18,7 @@ import javax.swing.Icon;
 /** 도구 막대 아이콘. 어느 배율에서도 또렷하도록 24x24 칸에 바로 그린다. */
 enum ToolIcon implements Icon {
     OPEN, ADD, SAVE, UNDO, REDO, CUT, COPY, PASTE, PASTE_END, DELETE, STYLE, ALL, ZOOM_IN, ZOOM_OUT,
-    HAND, ARROW, MAGNIFIER, LINE, FREEHAND, JOIN, WAYPOINT;
+    HAND, ARROW, MAGNIFIER, LINE, ROUTE, FREEHAND, JOIN, WAYPOINT;
 
     private static final Color INK = new Color(0x37474F), BLUE = new Color(0x1976D2), RED = new Color(0xD32F2F),
             GREEN = new Color(0x388E3C), YELLOW = new Color(0xFFCA28), PAPER = Color.WHITE;
@@ -135,6 +135,20 @@ enum ToolIcon implements Icon {
                 g.setColor(RED);
                 g.draw(shape(false, 4, 19, 9, 8, 15, 15, 20, 5));
                 for (double[] p : new double[][] {{4, 19}, {9, 8}, {15, 15}, {20, 5}}) both(g, new Rectangle2D.Double(p[0] - 2, p[1] - 2, 4, 4), PAPER);
+            }
+            case ROUTE -> {
+                Path2D road = new Path2D.Double();
+                road.moveTo(5, 19);
+                road.curveTo(22, 19, 2, 7, 19, 5);
+                g.setStroke(new BasicStroke(6, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+                g.setColor(new Color(0x90A4AE));
+                g.draw(road);
+                g.setStroke(new BasicStroke(2.2f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+                g.setColor(RED);
+                g.draw(road);
+                g.setStroke(new BasicStroke(1.4f));
+                both(g, new Ellipse2D.Double(2.5, 16.5, 5, 5), PAPER);
+                both(g, new Ellipse2D.Double(16.5, 2.5, 5, 5), PAPER);
             }
             case FREEHAND -> {
                 g.setColor(RED);

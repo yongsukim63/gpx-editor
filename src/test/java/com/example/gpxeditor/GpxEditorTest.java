@@ -384,4 +384,124 @@ class GpxEditorTest {
         assertEquals(Symbol.FLAG, Symbol.of("Flag, Red"));
         assertNull(Symbol.of("Fishing"));
     }
+
+    @Test
+    void readsBRouterAnswer() throws IOException {
+        Point from = new Point(37.5665, 126.978, null, null, null), to = new Point(37.5512, 126.9882, null, null, null);
+        assertEquals("http://localhost:17777/brouter?lonlats=126.978000,37.566500%7C126.988200,37.551200&profile=hiking-mountain&alternativeidx=0&format=gpx",
+                BRouter.uri("http://localhost:17777/brouter", BRouter.Profile.HIKING, from, to).toString());
+        byte[] gpx = ("<gpx xmlns=\"http://www.topografix.com/GPX/1/1\"><trk><trkseg><trkpt lon=\"127\" lat=\"37\"><ele>40.25</ele></trkpt>"
+                + "<trkpt lon=\"127.1\" lat=\"37.1\"/></trkseg></trk></gpx>").getBytes(StandardCharsets.UTF_8);
+        List<Point> points = BRouter.points(200, gpx);
+        assertEquals(2, points.size());
+        assertEquals(40.25, points.get(0).ele());
+        assertNull(points.get(0).xml());
+        byte[] refused = "target island detected for section 0".getBytes(StandardCharsets.UTF_8);
+        assertTrue(assertThrows(IOException.class, () -> BRouter.points(400, refused)).getMessage().contains("target island"));
+        assertThrows(IOException.class, () -> BRouter.points(200, refused));
+        assertEquals(4, Edits.addLast(line("a", 1, 2), points).size());
+    }
+
+    @Test
+    void rejectsBadMapFile(@TempDir Path dir) throws IOException {
+        Path file = dir.resolve("a.map");
+        Files.writeString(file, "이것은 지도가 아니다. ".repeat(20));
+        assertThrows(IOException.class, () -> new MapsforgeMap(file, MapTheme.builtIn()));
+        assertThrows(IOException.class, () -> new MapsforgeMap(dir.resolve("없음.map"), MapTheme.builtIn()));
+        Files.delete(file); // 열지 못한 파일을 붙들고 있으면 여기서 실패한다.
+    }
+
+    @Test
+    void remembersSettings(@TempDir Path dir) {
+        Path file = dir.resolve("새 폴더").resolve("settings.properties");
+        new Settings(file).set("maps.files", "C:\\지도\\한국.map\nD:\\b.map");
+        assertEquals(List.of("C:\\지도\\한국.map", "D:\\b.map"), new Settings(file).list("maps.files"));
+        assertEquals("기본", new Settings(file).get("없음", "기본"));
+    }
+
+    private static final String THEME = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <rendertheme xmlns="http://mapsforge.org/renderTheme" version="4">
+              <stylemenu id="m" defaultvalue="hike" defaultlang="en">
+                <layer id="contours"><name lang="en" value="Contours"/><cat id="c1"/></layer>
+                <layer id="shops" enabled="true"><name lang="en" value="Shops"/><cat id="c2"/></layer>
+                <layer id="hike" visible="true"><name lang="en" value="Hiking"/><name lang="ko" value="등산"/><cat id="c0"/><overlay id="contours"/><overlay id="shops"/></layer>
+                <layer id="bike" visible="true"><name lang="en" value="Cycling"/><cat id="c0"/></layer>
+              </stylemenu>
+              <rule e="way" k="highway" v="*"><line stroke="#FF0000" stroke-width="1"/></rule>
+            </rendertheme>""";
+
+    @Test
+    void readsThemeAndItsChoices(@TempDir Path dir) throws IOException {
+        Path xml = dir.resolve("a.xml");
+        Files.writeString(xml, THEME);
+        assertEquals(List.of(""), MapTheme.entries(xml));
+        MapTheme theme = MapTheme.load(xml, "", "", null);
+        assertEquals(List.of(new MapTheme.Choice("hike", "등산", true), new MapTheme.Choice("bike", "Cycling", false)), theme.styles());
+        assertEquals(List.of(new MapTheme.Choice("contours", "Contours", false), new MapTheme.Choice("shops", "Shops", true)), theme.overlays());
+        theme = MapTheme.load(xml, "", "hike", Set.of("contours"));
+        assertEquals(List.of(true, false), theme.overlays().stream().map(MapTheme.Choice::on).toList());
+        assertEquals("bike", MapTheme.load(xml, "", "bike", null).style());
+        assertTrue(MapTheme.builtIn().styles().isEmpty());
+    }
+
+    @Test
+    void readsThemeInZip(@TempDir Path dir) throws IOException {
+        Path zip = dir.resolve("a.zip");
+        try (var out = new java.util.zip.ZipOutputStream(Files.newOutputStream(zip))) {
+            for (var e : Map.of("폴더/b.xml", THEME, "a.xml", THEME, "other.xml", "<x/>").entrySet()) {
+                out.putNextEntry(new java.util.zip.ZipEntry(e.getKey()));
+                out.write(e.getValue().getBytes(StandardCharsets.UTF_8));
+            }
+        }
+        assertEquals(List.of("a.xml", "폴더/b.xml"), MapTheme.entries(zip));
+        assertEquals("hike", MapTheme.load(zip, "폴더/b.xml", "", null).style());
+        assertThrows(IOException.class, () -> MapTheme.load(zip, "없음.xml", "", null));
+    }
+
+    @Test
+    void rejectsBadTheme(@TempDir Path dir) throws IOException {
+        Path xml = dir.resolve("a.xml"), zip = dir.resolve("a.zip");
+        for (String bad : List.of("hello", "<gpx/>")) {
+            Files.writeString(xml, bad);
+            assertThrows(IOException.class, () -> MapTheme.load(xml, "", "", null), bad);
+        }
+        Files.writeString(zip, "zip이 아니다");
+        assertThrows(IOException.class, () -> MapTheme.entries(zip));
+    }
+
+    private static ThemeFile theme(Path temp, String name, String body) throws IOException {
+        return ThemeFile.read(Files.writeString(temp.resolve(name), "<rendertheme xmlns=\"http://mapsforge.org/renderTheme\">"
+                + "<stylemenu id=\"m\" defaultvalue=\"hike\" defaultlang=\"en\">"
+                + "<layer id=\"roads\" enabled=\"true\"><cat id=\"road\"/></layer><layer id=\"extra\"><cat id=\"off\"/></layer>"
+                + "<layer id=\"hike\" visible=\"true\"><name lang=\"en\" value=\"Hiking\"/><name lang=\"ko\" value=\"등산\"/>"
+                + "<overlay id=\"roads\"/><overlay id=\"extra\"/></layer></stylemenu>" + body + "</rendertheme>"));
+    }
+
+    @Test
+    void matchesThemeToMapTags(@TempDir Path temp) throws IOException {
+        String line = "<line stroke=\"#000000\"/></rule>";
+        ThemeFile good = theme(temp, "good.xml", "<rule e=\"way\" k=\"highway\" v=\"path|track\"cat=\"road\">" + line); // 띄어쓰기가 빠진 테마도 있다
+        assertEquals(java.util.Map.of("hike", "등산"), good.styles());
+        assertEquals("hike", good.defaultStyle());
+        assertEquals(java.util.Set.of("path", "track"), good.drawn().get("highway"));
+        // 확대하면 사라지는 길, 다른 태그도 있어야 하는 길, 꺼진 항목의 길은 그리지 않는 것으로 본다.
+        ThemeFile bad = theme(temp, "bad.xml", "<rule e=\"way\" k=\"highway\" v=\"path\" zoom-max=\"11\">" + line
+                + "<rule e=\"way\" k=\"area\" v=\"yes\"><rule e=\"way\" k=\"highway\" v=\"path\">" + line + "</rule>"
+                + "<rule e=\"way\" k=\"highway\" v=\"path\" cat=\"off\">" + line
+                + "<rule e=\"way\" k=\"building\" v=\"*\">" + line);
+        assertNull(bad.drawn().get("highway"));
+        var tags = List.of(new org.mapsforge.core.model.Tag("building", "yes"), new org.mapsforge.core.model.Tag("highway", "path"));
+        assertSame(good, ThemeFile.best(List.of(bad, good), tags));
+        assertNull(ThemeFile.best(List.of(good), List.of(new org.mapsforge.core.model.Tag("natural", "sea"))));
+        assertThrows(IOException.class, () -> ThemeFile.read(Files.writeString(temp.resolve("x.xml"), "<project/>")));
+        assertEquals(2, ThemeFile.near(temp.resolve("some.map")).size());
+    }
+
+    @Test
+    void refusesRouteFarFromClick() throws IOException {
+        List<Point> route = line("a", 37, 37.1).points();
+        assertSame(route, BRouter.checked(route, new Point(37.001, 127, null, null, null), new Point(37.1, 127, null, null, null)));
+        assertThrows(IOException.class, () -> BRouter.checked(route, new Point(37.01, 127, null, null, null), new Point(37.1, 127, null, null, null)));
+    }
 }

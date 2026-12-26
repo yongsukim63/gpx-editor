@@ -5,6 +5,7 @@ import com.example.gpxeditor.Gpx.Point;
 import com.example.gpxeditor.Gpx.Segment;
 import com.example.gpxeditor.Gpx.Style;
 import com.example.gpxeditor.Gpx.Waypoint;
+import java.awt.AlphaComposite;
 import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Cursor;
@@ -27,6 +28,7 @@ import java.awt.image.BufferedImage;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.BitSet;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -35,6 +37,7 @@ import java.util.Map;
 import java.util.Set;
 import javax.swing.JComponent;
 import javax.swing.JMenuItem;
+import javax.swing.JOptionPane;
 import javax.swing.JPopupMenu;
 import javax.swing.SwingUtilities;
 
@@ -44,7 +47,7 @@ final class MapView extends JComponent {
         /** 끌면 지도가 움직인다. */
         HAND,
         /** 끌면 사각형으로 고르고, 고른 것을 끌면 함께 옮긴다. */
-        ARROW, ZOOM, LINE, FREEHAND, JOIN, WAYPOINT;
+        ARROW, ZOOM, LINE, ROUTE, FREEHAND, JOIN, WAYPOINT;
 
         boolean isDrawing() {
             return this != HAND && this != ARROW;
@@ -75,7 +78,13 @@ final class MapView extends JComponent {
 
     private final Editor editor;
     private final Tiles tiles;
-    private MapSource source = MapSource.OSM;
+    /** 켜 둔 바탕지도. 여럿이면 {@link #layers} 차례로 겹친다. */
+    private final Set<BaseMap> sources = new LinkedHashSet<>(List.of(MapSource.OSM));
+    private float overlay = 0.5f;
+    private String routeServer = BRouter.PUBLIC;
+    private BRouter.Profile routeProfile = BRouter.Profile.HIKING;
+    /** 길을 찾아 달라고 한 곳. 답을 기다리지 않으면 null. */
+    private Point routeTarget;
     private int zoom = 7;
     /** 화면 가운데. 세계 전체를 0~1로 본 메르카토르 좌표. */
     private double centerX = x(127.8), centerY = y(36.4);
@@ -122,9 +131,10 @@ final class MapView extends JComponent {
     void setMode(Mode next) {
         mode = next;
         drag = null;
+        routeTarget = null;
         if (!next.isDrawing()) idle = next;
         // 그리는 것이 보이지 않으면 안 되므로 숨긴 것을 다시 보인다.
-        if (next == Mode.LINE || next == Mode.FREEHAND || next == Mode.JOIN) showTracks = true;
+        if (next == Mode.LINE || next == Mode.ROUTE || next == Mode.FREEHAND || next == Mode.JOIN) showTracks = true;
         if (next == Mode.WAYPOINT) showWaypoints = true;
         setCursor(Cursor.getPredefinedCursor(next == Mode.HAND ? Cursor.HAND_CURSOR : next == Mode.ARROW ? Cursor.DEFAULT_CURSOR : Cursor.CROSSHAIR_CURSOR));
         modeChanged.run();
@@ -210,10 +220,58 @@ final class MapView extends JComponent {
         return line.style().color() == null ? COLORS[index % COLORS.length] : new Color(line.style().color());
     }
 
-    void setSource(MapSource source) {
-        this.source = source;
-        zoom = Math.min(zoom, source.maxZoom);
+    void showSource(BaseMap source, boolean on) {
+        if (on) sources.add(source);
+        else sources.remove(source);
+        zoom = Math.min(zoom, maxZoom());
         repaint();
+    }
+
+    boolean showsSource(BaseMap source) {
+        return sources.contains(source);
+    }
+
+    /** 닫은 지도를 화면과 기억에서 뺀다. */
+    void forget(BaseMap source) {
+        showSource(source, false);
+        tiles.forget(source);
+    }
+
+    /** 아래에서 위로 위성사진, 등산 지도, 기본 지도, 지도 파일, 등산로 차례. */
+    private List<BaseMap> layers() {
+        List<BaseMap> result = new ArrayList<>(sources);
+        result.sort(Comparator.comparingInt(m -> m == MapSource.SATELLITE ? 0 : m == MapSource.TOPO ? 1 : m == MapSource.OSM ? 2 : m == MapSource.TRAILS ? 4 : 3));
+        return result;
+    }
+
+    boolean isCenterIn(MapsforgeMap map) {
+        double[] at = geo(getWidth() / 2.0, getHeight() / 2.0);
+        double[] min = map.corners().get(0), max = map.corners().get(1);
+        return at[0] >= min[0] && at[0] <= max[0] && at[1] >= min[1] && at[1] <= max[1];
+    }
+
+    void show(MapsforgeMap map) {
+        fit(map.corners().stream().map(c -> new Point(c[0], c[1], null, null, null)).toList());
+    }
+
+    void setRouting(String server, BRouter.Profile profile) {
+        routeServer = server;
+        routeProfile = profile;
+    }
+
+    boolean isRouting() {
+        return routeTarget != null;
+    }
+
+    /** 겹친 지도의 진하기(0~1). 맨 아래 지도는 언제나 그대로 그린다. */
+    void setOverlay(float value) {
+        overlay = value;
+        repaint();
+    }
+
+    /** 켜 둔 지도 가운데 가장 자세한 것에 맞춘다. 덜 자세한 지도는 늘려 보여 준다. */
+    private int maxZoom() {
+        return sources.stream().filter(m -> m != MapSource.TRAILS).mapToInt(BaseMap::maxZoom).max().orElse(19);
     }
 
     // ---- 좌표 ----
@@ -244,7 +302,7 @@ final class MapView extends JComponent {
     }
 
     void zoomBy(int steps, double sx, double sy) {
-        int next = Math.max(2, Math.min(source.maxZoom, zoom + steps));
+        int next = Math.max(2, Math.min(maxZoom(), zoom + steps));
         double dx = sx - getWidth() / 2.0, dy = sy - getHeight() / 2.0;
         double before = world();
         zoom = next;
@@ -268,7 +326,7 @@ final class MapView extends JComponent {
         fit(points, 80, 17);
     }
 
-    private void fit(List<Point> points, int margin, int maxZoom) {
+    private void fit(List<Point> points, int margin, int limit) {
         if (points.isEmpty()) return;
         double x1 = 1, x2 = 0, y1 = 1, y2 = 0;
         for (Point p : points) {
@@ -278,7 +336,7 @@ final class MapView extends JComponent {
             y2 = Math.max(y2, y(p.lat()));
         }
         int w = Math.max(100, getWidth() - margin), h = Math.max(100, getHeight() - margin);
-        zoom = Math.min(maxZoom, source.maxZoom);
+        zoom = Math.min(limit, maxZoom());
         while (zoom > 2 && ((x2 - x1) * world() > w || (y2 - y1) * world() > h)) zoom--;
         moveTo((x1 + x2) / 2, (y1 + y2) / 2);
     }
@@ -303,23 +361,43 @@ final class MapView extends JComponent {
         if (showNames) paintNames(g, taken);
         paintTool(g);
         if (tiles.hasFailures()) label(g, "지도를 받지 못한 곳이 있습니다. 인터넷 연결을 확인해 주세요.", 10, 20);
-        label(g, source.credit, getWidth() - g.getFontMetrics().stringWidth(source.credit) - 6, getHeight() - 7);
+        int creditY = getHeight() - 7;
+        for (BaseMap source : sources) {
+            String credit = source.credit();
+            label(g, credit, getWidth() - g.getFontMetrics().stringWidth(credit) - 6, creditY);
+            creditY -= g.getFontMetrics().getHeight() + 1;
+        }
         g.dispose();
     }
 
     private void paintTiles(Graphics2D g) {
         g.setColor(new Color(0xE4E4E0));
         g.fillRect(0, 0, getWidth(), getHeight());
+        Set<Tiles.Key> keys = new LinkedHashSet<>();
+        List<BaseMap> layers = layers();
+        for (BaseMap source : layers) {
+            Graphics2D layer = (Graphics2D) g.create();
+            // 지도 파일은 지역이 서로 다른 경우가 많아 파일끼리는 비치게 하지 않는다. 등산로는 원래 투명하다.
+            boolean solid = source == layers.get(0) || source == MapSource.TRAILS || source instanceof MapsforgeMap && layers.get(0) instanceof MapsforgeMap;
+            if (!solid) layer.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, overlay));
+            paintTiles(layer, source, keys);
+            layer.dispose();
+        }
+        tiles.request(keys);
+    }
+
+    private void paintTiles(Graphics2D g, BaseMap source, Set<Tiles.Key> keys) {
         double left = centerX * world() - getWidth() / 2.0, top = centerY * world() - getHeight() / 2.0;
         int max = (1 << zoom) - 1;
-        Set<Tiles.Key> keys = new LinkedHashSet<>();
+        // 이 지도가 지금 배율까지 나오지 않으면 가장 자세한 타일을 받아 늘린다.
+        int over = Math.max(0, zoom - source.maxZoom());
         for (int ty = Math.max(0, (int) Math.floor(top / TILE)); ty <= Math.min(max, (int) ((top + getHeight()) / TILE)); ty++) {
             for (int tx = Math.max(0, (int) Math.floor(left / TILE)); tx <= Math.min(max, (int) ((left + getWidth()) / TILE)); tx++) {
-                Tiles.Key key = new Tiles.Key(source, zoom, tx, ty);
-                keys.add(key);
+                if (!source.covers(zoom - over, tx >> over, ty >> over)) continue;
+                keys.add(new Tiles.Key(source, zoom - over, tx >> over, ty >> over));
                 int px = (int) Math.round(tx * (double) TILE - left), py = (int) Math.round(ty * (double) TILE - top);
                 // 아직 못 받았으면 더 넓은 지도의 같은 자리를 늘려 보여 준다.
-                for (int up = 0; up <= 4 && up <= zoom; up++) {
+                for (int up = over; up <= over + 4 && up <= zoom; up++) {
                     BufferedImage image = tiles.peek(new Tiles.Key(source, zoom - up, tx >> up, ty >> up));
                     if (image == null) continue;
                     int size = image.getWidth() >> up;
@@ -329,7 +407,6 @@ final class MapView extends JComponent {
                 }
             }
         }
-        tiles.request(keys);
     }
 
     private void paintLine(Graphics2D g, int index, boolean active) {
@@ -463,10 +540,12 @@ final class MapView extends JComponent {
         }
         g.setColor(Color.BLACK);
         g.setStroke(stroke(1.5f, 5, 4));
-        if (mode == Mode.LINE && drag == null && activeVisible() && editor.active().size() > 0) {
+        if ((mode == Mode.LINE || mode == Mode.ROUTE) && drag == null && activeVisible() && editor.active().size() > 0) {
             List<Point> points = editor.active().points();
             Point2D.Double last = screen(points.get(points.size() - 1));
-            g.draw(Symbol.shape(false, last.x, last.y, mouse.x, mouse.y));
+            Point2D.Double to = routeTarget == null ? new Point2D.Double(mouse.x, mouse.y) : screen(routeTarget);
+            if (routeTarget != null) g.setColor(Color.BLUE);
+            g.draw(Symbol.shape(false, last.x, last.y, to.x, to.y));
         }
         if (drag == null || !moved) return;
         if (drag == Drag.RECT || drag == Drag.ZOOM) {
@@ -665,6 +744,38 @@ final class MapView extends JComponent {
         else editor.apply(Edits.setLine(editor.gpx(), editor.line(), Edits.addLast(editor.active(), point)), editor.line(), -1, -1);
     }
 
+    /** 고른 선의 끝에서 누른 곳까지 길을 따라 잇는다. 선이 없으면 누른 곳에서 시작한다. */
+    private void addRoutedPoint(int mx, int my) {
+        if (isRouting()) return;
+        Point to = pointFrom(mx, my);
+        if (!activeVisible() || editor.active().size() == 0) {
+            addNewLine(List.of(to));
+            return;
+        }
+        List<Point> points = editor.active().points();
+        Gpx before = editor.gpx();
+        int line = editor.line();
+        routeTarget = to;
+        modeChanged.run();
+        repaint();
+        BRouter.route(routeServer, routeProfile, points.get(points.size() - 1), to).whenComplete((route, error) -> SwingUtilities.invokeLater(() -> {
+            if (routeTarget != to) return; // 기다리는 동안 그만두었다.
+            routeTarget = null;
+            modeChanged.run();
+            repaint();
+            if (error != null) {
+                Throwable cause = error.getCause() == null ? error : error.getCause();
+                JOptionPane.showMessageDialog(this, "길을 찾지 못했습니다. 길에 더 가까운 곳을 누르거나 잠시 뒤에 다시 해 보세요.\n\n"
+                        + (cause.getMessage() == null ? cause.toString() : cause.getMessage()), "길 따라 그리기", JOptionPane.WARNING_MESSAGE);
+            } else if (editor.gpx() == before) {
+                Line old = before.lines().get(line);
+                // 첫 점만 있을 때는 그 점 대신 길 위의 시작점부터 쓴다.
+                Line base = old.size() == 1 ? Edits.keep(old, i -> false) : old;
+                editor.apply(Edits.setLine(before, line, Edits.addLast(base, route)), line, -1, -1);
+            }
+        }));
+    }
+
     /** 자유롭게 그은 선을 넣는다. 고른 선의 끝에서 시작했으면 그 선에 이어 그리고, 아니면 새 선이 된다. */
     private void finishStroke() {
         if (stroke.size() < 2) return;
@@ -795,7 +906,7 @@ final class MapView extends JComponent {
                 case JOIN:
                     joinFrom = endAt(x, y);
                     return joinFrom == null ? Drag.PAN : Drag.JOIN;
-                case LINE, WAYPOINT: return Drag.PAN;
+                case LINE, ROUTE, WAYPOINT: return Drag.PAN;
                 default:
             }
             dragWaypoint = waypointAt(x, y);
@@ -839,7 +950,7 @@ final class MapView extends JComponent {
         @Override
         public void mouseMoved(MouseEvent e) {
             mouse = e.getPoint();
-            if (mode == Mode.LINE) repaint();
+            if (mode == Mode.LINE || mode == Mode.ROUTE) repaint();
         }
 
         @Override
@@ -864,7 +975,7 @@ final class MapView extends JComponent {
             else if (done == Drag.FREEHAND) finishStroke();
             else if (done == Drag.ZOOM) {
                 Rectangle2D box = box();
-                fit(List.of(pointFrom(box.getMinX(), box.getMinY()), pointFrom(box.getMaxX(), box.getMaxY())), 0, source.maxZoom);
+                fit(List.of(pointFrom(box.getMinX(), box.getMinY()), pointFrom(box.getMaxX(), box.getMaxY())), 0, maxZoom());
             } else if (done == Drag.RECT) {
                 Picks picks = inside(box());
                 if (e.isShiftDown()) picks = everything().minus(picks);
@@ -877,6 +988,7 @@ final class MapView extends JComponent {
             switch (mode) {
                 case ZOOM -> zoomBy(e.isShiftDown() ? -1 : 1, x, y);
                 case LINE -> addDrawnPoint(x, y);
+                case ROUTE -> addRoutedPoint(x, y);
                 case WAYPOINT -> addWaypoint(x, y);
                 case HAND, ARROW -> choose(e, x, y);
                 default -> { }

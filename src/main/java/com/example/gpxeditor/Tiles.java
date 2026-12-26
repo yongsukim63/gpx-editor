@@ -25,7 +25,7 @@ import javax.swing.SwingUtilities;
 
 /** 지도 타일을 뒤에서 내려받아 보관한다. 파일을 받는 일 말고는 모두 화면 스레드에서 쓴다. */
 final class Tiles {
-    record Key(MapSource source, int z, int x, int y) {}
+    record Key(BaseMap source, int z, int x, int y) {}
 
     private static final String USER_AGENT = "GpxEditor/0.1 (desktop GPX editor)";
     /** OpenStreetMap 정책상 최소 7일은 다시 받지 않는다. */
@@ -45,7 +45,8 @@ final class Tiles {
     private final Map<Key, BufferedImage> cache = new LinkedHashMap<>(16, 0.75f, true) {
         @Override
         protected boolean removeEldestEntry(Map.Entry<Key, BufferedImage> eldest) {
-            return size() > CACHE_SIZE;
+            // 지도를 여러 장 겹치면 한 화면에 필요한 타일이 많다. 보이는 것을 버리고 다시 받는 일이 없게 한다.
+            return size() > Math.max(CACHE_SIZE, 2 * wanted.size());
         }
     };
     private final Set<Key> loading = new HashSet<>();
@@ -64,8 +65,14 @@ final class Tiles {
         return cache.get(key);
     }
 
+    /** 닫은 지도의 타일을 버린다. */
+    void forget(BaseMap source) {
+        cache.keySet().removeIf(k -> k.source() == source);
+        failed.keySet().removeIf(k -> k.source() == source);
+    }
+
     boolean hasFailures() {
-        return wanted.stream().anyMatch(failed::containsKey);
+        return wanted.stream().anyMatch(k -> k.source() instanceof MapSource && failed.containsKey(k));
     }
 
     void request(Set<Key> keys) {
@@ -84,7 +91,8 @@ final class Tiles {
         BufferedImage image = null;
         if (!skip) {
             try {
-                image = ImageIO.read(new ByteArrayInputStream(bytes(key)));
+                image = key.source() instanceof MapsforgeMap map ? map.render(key.z(), key.x(), key.y())
+                        : ImageIO.read(new ByteArrayInputStream(bytes(key, (MapSource) key.source())));
             } catch (IOException e) {
                 // 아래에서 실패로 적는다.
             } catch (InterruptedException e) {
@@ -102,14 +110,14 @@ final class Tiles {
         });
     }
 
-    private byte[] bytes(Key key) throws IOException, InterruptedException {
-        if (!key.source().storable) return download(key);
-        Path file = folder.resolve(key.source().name()).resolve(key.z() + "-" + key.x() + "-" + key.y() + ".tile");
+    private byte[] bytes(Key key, MapSource source) throws IOException, InterruptedException {
+        if (!source.storable) return download(key, source);
+        Path file = folder.resolve(source.name()).resolve(key.z() + "-" + key.x() + "-" + key.y() + ".tile");
         boolean stored = Files.exists(file);
         if (stored && Files.getLastModifiedTime(file).toInstant().isAfter(Instant.now().minus(FRESH))) return Files.readAllBytes(file);
         byte[] body;
         try {
-            body = download(key);
+            body = download(key, source);
         } catch (IOException e) {
             if (stored) return Files.readAllBytes(file); // 인터넷이 안 되면 오래된 지도라도 보여 준다.
             throw e;
@@ -125,8 +133,8 @@ final class Tiles {
         return body;
     }
 
-    private byte[] download(Key key) throws IOException, InterruptedException {
-        String url = key.source().url.replace("{z}", "" + key.z()).replace("{x}", "" + key.x()).replace("{y}", "" + key.y());
+    private byte[] download(Key key, MapSource source) throws IOException, InterruptedException {
+        String url = source.url.replace("{z}", "" + key.z()).replace("{x}", "" + key.x()).replace("{y}", "" + key.y());
         HttpResponse<byte[]> response = http.send(HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(20))
                 .header("User-Agent", USER_AGENT).build(), HttpResponse.BodyHandlers.ofByteArray());
         if (response.statusCode() != 200) throw new IOException("지도 서버 응답 " + response.statusCode());
